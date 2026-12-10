@@ -147,4 +147,4 @@ def test_actual_human_review_remains_historical_when_file_changes(setup):
 
 def test_server_registers_production_catalog(setup):
     from app.backend.server import create_app
-    assert CAT in {x.path for x in create_app().routes}
+    assert "get" in create_app().openapi()["paths"][CAT]

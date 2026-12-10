@@ -538,7 +538,9 @@ def register_workflow_routes(app) -> None:
         params = body.get("params")
         from fastapi import HTTPException
         from app.backend.budget_relay_api import parse_budget_policy
-        from workflows.history import RunHistory, RunRecord, RunConflict, validate_run_id
+        from workflows.history import (
+            RunConflict, RunHistory, RunRecord, history_unavailable_reason, validate_run_id,
+        )
         from workflows.control import register_run, release_run
         role = body.get("role")
         if "role" in body and role not in ("orchestrator", "sut"):
@@ -584,7 +586,7 @@ def register_workflow_routes(app) -> None:
             except KeyError:
                 pass
             except (OSError, sqlite3.Error) as exc:
-                raise HTTPException(503, _safe_client_error(exc)) from exc
+                raise HTTPException(503, history_unavailable_reason(exc)) from exc
             else:
                 try:
                     return task_workflows.receipt(previous, body['task_id'], task_digest)
@@ -635,14 +637,18 @@ def register_workflow_routes(app) -> None:
         except ParameterError as exc:
             raise HTTPException(422, {"message": "工作流参数无效", "errors": exc.errors}) from exc
 
+        from workflows.research_context import ResearchContextTooLarge
+
         task_context = None
         if task_digest:
             try:
                 task_context = await asyncio.to_thread(task_workflows.context, body['task_id'])
             except KeyError as exc:
                 raise HTTPException(404, '科研任务不存在') from exc
+            except ResearchContextTooLarge as exc:
+                raise HTTPException(503, str(exc)) from exc
             except (OSError, sqlite3.Error, TaskSourceError) as exc:
-                raise HTTPException(503, _safe_client_error(exc)) from exc
+                raise HTTPException(503, "无法读取关联任务的来源或批准时方案。本次运行未开始。") from exc
 
         from workflows.report_materials import selected
         try:
@@ -678,13 +684,13 @@ def register_workflow_routes(app) -> None:
                     except RunConflict as mismatch:
                         raise HTTPException(409, _safe_client_error(mismatch)) from mismatch
                     except (OSError, sqlite3.Error, KeyError) as unreadable:
-                        raise HTTPException(503, _safe_client_error(unreadable)) from unreadable
+                        raise HTTPException(503, history_unavailable_reason(unreadable)) from unreadable
                 raise HTTPException(409, _safe_client_error(exc)) from exc
             except (OSError, sqlite3.Error) as exc:
+                reason = history_unavailable_reason(exc)
                 if task_context:
-                    raise HTTPException(503, _safe_client_error(exc)) from exc
-                recorder = RunRecord.unavailable(run_id, name,
-                    _safe_client_error(exc))
+                    raise HTTPException(503, reason) from exc
+                recorder = RunRecord.unavailable(run_id, name, reason)
             try:
                 run_control = register_run(run_id, interactive_human=True) if interactive_human else register_run(run_id)
             except ValueError as exc:
@@ -910,7 +916,7 @@ def register_workflow_routes(app) -> None:
     @app.get("/api/workflows/runs")
     def workflow_runs(name: Optional[str] = None, status: Optional[str] = None, limit: int = 50, offset: int = 0):
         from fastapi import HTTPException
-        from workflows.history import RunHistory
+        from workflows.history import RunHistory, history_unavailable_reason
         try:
             store = RunHistory()
             data = store.list(name=name, status=status, limit=limit, offset=offset)
@@ -925,7 +931,7 @@ def register_workflow_routes(app) -> None:
         except ValueError as exc:
             raise HTTPException(422, _safe_client_error(exc)) from exc
         except (OSError, sqlite3.Error) as exc:
-            raise HTTPException(503, _safe_client_error(exc)) from exc
+            raise HTTPException(503, history_unavailable_reason(exc)) from exc
 
     @app.get("/api/workflows/runs/{run_id}")
     async def workflow_run_status(run_id: str):
@@ -943,14 +949,14 @@ def register_workflow_routes(app) -> None:
         """
         snap = _RUN_PROGRESS.get(run_id)
         if snap is None:
-            from workflows.history import RunHistory
+            from workflows.history import RunHistory, history_unavailable_reason
             try:
                 snap = await asyncio.to_thread(RunHistory().get, run_id)
             except KeyError:
                 return {"status": "unknown", "run_id": run_id, "reason": "没有这条运行记录"}
             except (OSError, sqlite3.Error) as exc:
                 return {"status": "unavailable", "run_id": run_id,
-                        "reason": _safe_client_error(exc)}
+                        "reason": history_unavailable_reason(exc)}
         # ⚠ 返回**拷贝**：调用方拿到的是快照，
         #   而引擎线程还在往同一个对象上写。
         from workflows.control import control_snapshot

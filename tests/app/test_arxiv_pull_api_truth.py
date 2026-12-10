@@ -34,7 +34,9 @@ import json
 import re
 import sqlite3
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -333,9 +335,20 @@ def test_时间窗口用utc_不用本地时区(api, tmp_path, monkeypatch):
     con.close()
     from core import paths as paths_mod
     monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
-    # 任务在 2026-01-01 11:00 本地开始 = 03:00 UTC
-    api.JOB.started_at = time.mktime(time.strptime("2026-01-01 11:00:00",
-                                                   "%Y-%m-%d %H:%M:%S"))
+    # 固定同一时刻，并让此模块里的本地时间固定比 UTC 快 8 小时。
+    # CI 即使使用 UTC，退回本地时间的实现也会把这篇论文排除。
+    api.JOB.started_at = datetime(2026, 1, 1, 3, tzinfo=timezone.utc).timestamp()
+
+    def localtime(timestamp=None):
+        instant = api.JOB.started_at if timestamp is None else timestamp
+        return time.gmtime(instant + 8 * 3600)
+
+    def strftime(format_string, value=None):
+        return time.strftime(format_string, localtime() if value is None else value)
+
+    monkeypatch.setattr(api, "time", SimpleNamespace(
+        gmtime=time.gmtime, localtime=localtime, strftime=strftime,
+    ))
     assert api.JOB._count_with_fulltext() == 1, \
         "UTC/本地时区搞混了：这个数会静默变 0"
 

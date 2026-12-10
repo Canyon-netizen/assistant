@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -162,19 +163,64 @@ def test_invalid_template_records_failure(setup):
     assert "ParserError" in client.get(response["poll"]).json()["error"]
 
 
-def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch):
+@pytest.mark.parametrize("failure", ["readonly", "readonly_without_code", "unexpected_os_error"])
+def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch, failure):
     client, _, _ = setup
+    message = (
+        "运行历史暂不可用。请检查应用数据目录与本地存储状态。"
+        if failure == "unexpected_os_error"
+        else "运行历史存储为只读。请检查应用数据目录和数据库的写入权限。"
+    )
+
     def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError("磁盘只读")
+        if failure == "unexpected_os_error":
+            raise OSError("fixture-private-storage-diagnostic")
+        try:
+            with closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA query_only = ON")
+                conn.execute("CREATE TABLE history_probe (id INTEGER)")
+        except sqlite3.OperationalError as exc:
+            if failure == "readonly_without_code":
+                # Python 3.10 SQLite exceptions have only their standard args.
+                raise sqlite3.OperationalError(*exc.args) from exc
+            raise
+
     monkeypatch.setattr(history.RunHistory, "start", unavailable)
     result = client.post("/api/workflows/probe/run", json={}).json()["result"]
     assert result["status"] == "ok" and Path(result["steps"][0]["output_path"]).is_file()
-    assert result["history_status"]["state"] == "unavailable" and "磁盘只读" in result["history_status"]["reason"]
+    assert result["history_status"] == {"state": "unavailable", "reason": message}
+
     monkeypatch.setattr(history.RunHistory, "list", unavailable)
-    assert client.get("/api/workflows/runs").status_code == 503
+    response = client.get("/api/workflows/runs")
+    assert response.status_code == 503
+    assert response.json()["detail"] == message
+
     c7._RUN_PROGRESS.clear()
     monkeypatch.setattr(history.RunHistory, "get", unavailable)
-    assert client.get("/api/workflows/runs/none").json()["status"] == "unavailable"
+    status = client.get("/api/workflows/runs/none").json()
+    assert status["status"] == "unavailable"
+    assert status["reason"] == message
+
+
+def test_duplicate_run_does_not_depend_on_python_311_sqlite_attributes(setup, monkeypatch):
+    _, path, _ = setup
+    store = history.RunHistory()
+    original_connect = store._connection
+
+    @contextmanager
+    def connection_without_error_codes():
+        try:
+            with original_connect() as conn:
+                yield conn
+        except sqlite3.IntegrityError as exc:
+            raise sqlite3.IntegrityError(*exc.args) from exc
+
+    monkeypatch.setattr(store, "_connection", connection_without_error_codes)
+    store.start("original", str(path), "stable-id")
+    with pytest.raises(history.RunConflict):
+        store.start("duplicate", str(path), "stable-id")
+    assert store.get("stable-id")["name"] == "original"
+    assert store.list()["total"] == 1
 
 
 def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch):
@@ -184,7 +230,11 @@ def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch)
         raise OSError("模拟写入失败")
     monkeypatch.setattr(record.store, "_connection", unavailable)
     run = run_workflow(str(path), llm=Echo(), recorder=record)
-    assert run.status == "ok" and run.history_status["state"] == "unavailable"
+    assert run.status == "ok"
+    assert run.history_status == {
+        "state": "unavailable",
+        "reason": "运行历史暂不可用。请检查应用数据目录与本地存储状态。",
+    }
     assert Path(run.steps[0].output_path).is_file()
 
 

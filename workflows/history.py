@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -21,6 +22,19 @@ from core.paths import data_root
 
 OWNER = uuid.uuid4().hex
 TERMINAL = {"ok", "partial", "failed", "interrupted"}
+
+
+def history_unavailable_reason(exc: Exception) -> str:
+    """Return an actionable message without exposing storage diagnostics."""
+    sqlite_code = getattr(exc, "sqlite_errorcode", None)
+    sqlite_readonly = isinstance(exc, sqlite3.OperationalError) and (
+        (isinstance(sqlite_code, int) and (sqlite_code & 0xFF) == sqlite3.SQLITE_READONLY)
+        # Python 3.10 does not attach SQLite result codes to exceptions.
+        or (sqlite_code is None and exc.args == ("attempt to write a readonly database",))
+    )
+    if sqlite_readonly or (isinstance(exc, OSError) and exc.errno == errno.EROFS):
+        return "运行历史存储为只读。请检查应用数据目录和数据库的写入权限。"
+    return "运行历史暂不可用。请检查应用数据目录与本地存储状态。"
 
 
 class RunConflict(ValueError):
@@ -161,16 +175,16 @@ class RunHistory:
         if task_context is not None:
             payload.update(task_context=_task_context(task_context), task_request_hash=task_request_hash)
             _payload(json.dumps(payload, ensure_ascii=False))
-        try:
-            with self._connection() as conn:
-                conn.execute("INSERT INTO workflow_runs VALUES (?, ?, ?, ?, NULL, 'pending', ?)",
-                    (rid, OWNER, str(name), now, json.dumps(payload, ensure_ascii=False)))
-                if task_context is not None:
-                    conn.execute('INSERT INTO workflow_task_links VALUES (?,?)', (rid, task_context['id']))
-        except sqlite3.IntegrityError as exc:
-            if exc.sqlite_errorcode in (sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY, sqlite3.SQLITE_CONSTRAINT_UNIQUE):
-                raise RunConflict("运行 ID 已存在，请使用新的运行 ID") from exc
-            raise
+        with self._connection() as conn:
+            inserted = conn.execute(
+                "INSERT INTO workflow_runs VALUES (?, ?, ?, ?, NULL, 'pending', ?) "
+                "ON CONFLICT(id) DO NOTHING",
+                (rid, OWNER, str(name), now, json.dumps(payload, ensure_ascii=False)),
+            )
+            if inserted.rowcount == 0:
+                raise RunConflict("运行 ID 已存在，请使用新的运行 ID")
+            if task_context is not None:
+                conn.execute('INSERT INTO workflow_task_links VALUES (?,?)', (rid, task_context['id']))
         return RunRecord(self, rid, payload)
 
     def get(self, rid):
@@ -328,7 +342,7 @@ class RunRecord:
                     raise OSError("运行记录已改变，不能覆盖")
             self.payload, self.warning = data, ""
         except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
-            self.warning = f"运行历史未保存：{type(exc).__name__}: {exc}"
+            self.warning = history_unavailable_reason(exc)
 
     def begin(self):
         self.payload["status"] = "running"

@@ -16,6 +16,13 @@ HEADER = ('【受理时关联的科研任务背景】\n'
 FOOTER = '\n【科研任务背景结束；以下是本步骤模板要求与实际输入】\n'
 
 
+class ResearchContextTooLarge(ValueError):
+    """The complete task background exceeds the accepted text budget."""
+
+    def __init__(self, limit: int):
+        super().__init__(f"科研任务生成背景超过 {limit} 字符。未截断或丢弃材料")
+
+
 def prepare(value):
     if value is None:
         return None
@@ -24,7 +31,7 @@ def prepare(value):
     raw = json.dumps(frozen, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     text = HEADER + raw + FOOTER
     if len(text) > MAX_CHARS:
-        raise ValueError('科研任务生成背景超过 26000 字符；未截断或丢弃材料')
+        raise ResearchContextTooLarge(MAX_CHARS)
     return ResearchContext(frozen, text, hashlib.sha256(raw.encode()).hexdigest())
 
 
