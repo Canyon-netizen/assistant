@@ -62,6 +62,43 @@ describe('paper reading panel', () => {
     expect((await view.findByRole('alert')).textContent).toBe(message)
   })
 
+  it.each([[], ['Results']].map(sections => ({ sections })))(
+    'recovers the whole paper after the selected section disappears ($sections)',
+    async ({ sections }) => {
+      const initialText = 'Indexed text before a refresh.'
+      const refreshedText = 'Indexed text from the refreshed paper.'
+      let wholePaperRequests = 0
+      const fetcher = vi.fn(async (input: string | URL) => {
+        const url = new URL(input, 'http://localhost')
+        if (url.searchParams.get('section') === 'Methods') {
+          return reply({ status: 'ok', text: '', section_missing: true, sections })
+        }
+        expect(url.searchParams.get('section')).toBeFalsy()
+        wholePaperRequests += 1
+        return reply(wholePaperRequests === 1
+          ? { status: 'ok', text: initialText, sections: ['Methods'] }
+          : { status: 'ok', text: refreshedText, sections })
+      })
+
+      const view = render(<PaperReadingPanel fetcher={fetcher} paperId="hep-th/9901001v2" t={t} />)
+      fireEvent.click(view.getByRole('button', { name: 'Indexed text' }))
+      expect(await view.findByText(initialText)).toBeTruthy()
+      fireEvent.change(view.getByLabelText('Section'), { target: { value: 'Methods' } })
+      expect(await view.findByText('The selected section is no longer available.')).toBeTruthy()
+      expect(view.queryByText('Indexed full text is unavailable.')).toBeNull()
+      expect(view.queryByText(initialText)).toBeNull()
+      if (sections.length) {
+        expect((view.getByLabelText('Section') as HTMLSelectElement).value).toBe('Methods')
+      }
+      expect(wholePaperRequests).toBe(1)
+
+      fireEvent.click(view.getByRole('button', { name: 'Read entire paper' }))
+      expect(await view.findByText(refreshedText)).toBeTruthy()
+      expect(view.queryByText('The selected section is no longer available.')).toBeNull()
+      expect(wholePaperRequests).toBe(2)
+    },
+  )
+
   it('reports unavailable note history and reloads saved notes on retry', async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(reply({ status: 'unavailable', notes: [] }))
