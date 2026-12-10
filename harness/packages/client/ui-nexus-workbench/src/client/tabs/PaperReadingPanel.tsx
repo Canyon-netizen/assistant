@@ -57,7 +57,8 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
   const canEdit = !readOnly && !notesReadOnly
   const latest = notes?.find(note => note.kind === kind)
   const draftSource = draftSources[kind]
-  const abstractVisible = showAbstract || (!fulltext?.text && !fulltext?.section_missing && Boolean(fulltext?.abstract))
+  const sectionMissing = fulltext?.section_missing === true
+  const abstractVisible = showAbstract || (!fulltext?.text && !sectionMissing && Boolean(fulltext?.abstract))
 
   function run(operation: () => Promise<void>, conflict?: ReadingKey): void {
     setBusy(true)
@@ -151,6 +152,14 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
     if (value === 'notes' && (!notes || notesUnavailable)) run(() => readNotes())
   }
 
+  function readSection(value: string): void {
+    run(async () => {
+      setFulltext(await loadReadingFulltext(fetcher, paperId, value, projectId))
+      setShowAbstract(false)
+      setSection(value)
+    })
+  }
+
   function movePdf(page: number): void {
     run(async () => setPdf(await loadReadingPdf(fetcher, paperId, page, projectId)))
   }
@@ -192,33 +201,35 @@ export function PaperReadingPanel({ fetcher, paperId, projectId, onOpenReadingSe
           {fulltext.sections.length > 0 && (
             <label>
               {t('reading.section')}
-              <select className={css.formInput} value={section} disabled={busy} onChange={event => {
-                const value = event.target.value
-                run(async () => {
-                  setFulltext(await loadReadingFulltext(fetcher, paperId, value, projectId))
-                  setShowAbstract(false)
-                  setSection(value)
-                })
-              }}>
+              <select className={css.formInput} value={section} disabled={busy}
+                onChange={event => readSection(event.target.value)}>
                 <option value="">{t('reading.entire')}</option>
+                {sectionMissing && section && !fulltext.sections.includes(section) &&
+                  <option value={section} disabled>{section}</option>}
                 {fulltext.sections.map(value => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
           )}
-          {(!fulltext.text || fulltext.section_missing) && <p>{t('reading.noText')}</p>}
+          {sectionMissing && section ? (
+            <>
+              <p role="status">{t('reading.sectionMissing')}</p>
+              <button type="button" className={css.btn} disabled={busy}
+                onClick={() => readSection('')}>{t('reading.readEntire')}</button>
+            </>
+          ) : (!fulltext.text || sectionMissing) && <p>{t('reading.noText')}</p>}
           {abstractVisible && fulltext.abstract && (
             <>
               <p className={css.meta}>{t('reading.abstractOnly')}</p>
               <WorkbenchMarkdown t={t} text={fulltext.abstract} showRawToggle />
             </>
           )}
-          {!abstractVisible && fulltext.text && !fulltext.section_missing &&
+          {!abstractVisible && fulltext.text && !sectionMissing &&
             <WorkbenchMarkdown t={t} text={fulltext.text} showRawToggle />}
           {showAbstract && fulltext.status === 'ok' && (
             <button className={css.btn} type="button" disabled={busy}
               onClick={() => setShowAbstract(false)}>{t('reading.text')}</button>
           )}
-          {!abstractVisible && fulltext.truncated && <p className={css.meta}>{t('reading.truncated')}</p>}
+          {!abstractVisible && !sectionMissing && fulltext.truncated && <p className={css.meta}>{t('reading.truncated')}</p>}
           {canEdit && (abstractVisible ? fulltext.abstract_ref : fulltext.text_ref) && (
             <button className={css.btn} type="button" disabled={busy} onClick={() => {
               const ref = abstractVisible ? fulltext.abstract_ref : fulltext.text_ref

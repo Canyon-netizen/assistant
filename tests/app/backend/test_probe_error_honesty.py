@@ -229,38 +229,37 @@ def test_云端两条通道也不得交出str_e(fn, name, mk, monkeypatch):
 
 # ── ⑤ 补救文案不许指向不存在的控件 ──────────────────────────────────
 
-#: 允许出现、但**不是**界面控件的动作短语（写清楚为什么不要求它出现在前端）
-ALLOW_ACTIONS = {
-    "重新打开本面板即可复查（打开时会自动重测）",
-}
+def test_模型目录探测失败时说明如何排查(monkeypatch):
+    import app.backend.llm as L
+
+    monkeypatch.setattr(L, "_fetch_json", _boom(ConnectionResetError()))
+    result = asyncio.run(L.LLMStatus.check_openai("fixture-key", "https://example.invalid"))
+    assert result["status"] == "error"
+    _assert_clean("LLMStatus.check_openai", result)
+    message = result["message"]
+    assert all(word in message for word in ("服务地址", "凭证", "网络"))
+    assert "测试当前填写" not in message
 
 
-def test_探测面板的补救文案不许指向不存在的控件():
-    """通用守卫，不点名。
+def test_连接测试缺少已保存密钥时说明如何补齐():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.backend.llm import register_llm_routes
 
-    2026-10-04 自己踩过：`_SUGGEST_*` 写的是「点『重新探测』」，
-    而 `grep -rn 重新探测 app/frontend/` **只命中一句代码注释** ——
-    这个按钮从来不存在，而且 monitor 面板打开时每 2 秒自动重测
-    （`monitor-panel.js:51`），那个动作**根本不需要**。
-
-    ⇒ 规则：映射器输出的每一个 「…」 短语，要么能在前端源码里逐字找到，
-      要么在 `ALLOW_ACTIONS` 里显式登记并说明理由。
-    """
-    from app.backend.monitor import _friendly_check_error
-    frontend = ""
-    for p in sorted((ROOT / "app" / "frontend").rglob("*")):
-        if p.is_file() and p.suffix in (".js", ".mjs", ".html", ".css"):
-            frontend += p.read_text(encoding="utf-8", errors="ignore")
-
-    texts = [
-        _friendly_check_error(c, OSError(28, "No space left on device"))
-        for c in ("disk", "ollama", "llm", "memory", "任意新 check")
-    ]
-    for t in texts:
-        for quoted in re.findall(r"「([^」]+)」", t):
-            assert quoted in frontend or quoted in ALLOW_ACTIONS, (
-                "补救文案指向了不存在的控件/命令：「%s」（前端里逐字找不到）"
-                "  —— 出自 %r" % (quoted, t))
+    app = FastAPI()
+    endpoint = "https://example.invalid/v1"
+    register_llm_routes(app, state_getter=lambda: {
+        "provider": "openai", "llm_base_url": endpoint, "llm_api_key": "",
+    })
+    response = TestClient(app).post("/api/llm/test", json={
+        "provider": "openai", "base_url": endpoint, "api_key": "__SAVED__",
+    })
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "error"
+    assert "没有保存过 API Key" in result["message"]
+    assert "填写该服务的 API Key" in result["suggestion"]
+    assert "重试连接" in result["suggestion"]
 
 
 # ── ⑥ `URLError.reason` 常常是**异常对象**而不是字符串 ──────────────
@@ -324,20 +323,34 @@ def test_空reason不得渲成一行空白(monkeypatch):
     assert "None" not in msg, "把字面量 None 交给界面了：" + msg
 
 
-# ── 正当例外：内部错误日志**就该**显示原始异常 ──────────────────────
+def test_monitor记录诊断信息并移除凭证(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.backend import monitor
 
-def test_monitor的内部错误日志是正当例外():
-    """否定式扫描要给正当例外留口子，否则会逼出倒退。
+    monkeypatch.setattr(monitor, "MONITOR_FILE", tmp_path / "monitor.json")
+    monkeypatch.setattr(monitor, "_monitor", None)
+    app = FastAPI()
+    monitor.register_monitor_routes(app)
 
-    `monitor.py` 的 `mon.record_error(type(e).__name__, str(e), …)` 是
-    **错误日志**，不是状态行 —— 监控面板的「错误」页要看到原始异常才排得动障。
-    把它一起翻译掉，排障的人就少了一半信息。
-    ⇒ 这条用例把「为什么这里可以留 str(e)」写成判据，
-      下次有人一刀切扫描时会先撞到它，而不是以为漏网了。
-    """
-    src = (ROOT / "app" / "backend" / "monitor.py").read_text(encoding="utf-8")
-    assert "mon.record_error(type(e).__name__, str(e)" in src, (
-        "monitor 的内部错误日志被改掉了 —— 那是排障要用的，不该翻译")
+    @app.get("/api/fixture-failure")
+    async def fixture_failure():
+        raise RuntimeError(
+            "upstream interrupted https://fixture-user:fixture-pass@example.invalid"
+            "?api_key=fixture-query-secret"
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert client.get("/api/fixture-failure").status_code == 500
+        response = client.get("/api/monitor/errors")
+
+    assert response.status_code == 200
+    (error,) = response.json()["errors"]
+    assert error["type"] == "RuntimeError"
+    assert error["context"] == "GET /api/fixture-failure"
+    assert "upstream interrupted" in error["message"]
+    for secret in ("fixture-user", "fixture-pass", "fixture-query-secret"):
+        assert secret not in response.text
 
 
 def test_那个不存在的按钮名不许再出现():

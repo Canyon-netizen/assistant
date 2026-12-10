@@ -24,6 +24,8 @@ import sys
 import urllib.error
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -148,23 +150,29 @@ def test_真实阻塞路径仍然说得出人话():
 
 # ── ④ 「按当前配置的下一步」不许是死代码（2026-10-23）────────────
 
-def test_服务类失败必须带上按当前配置的下一步():
-    """⚠⚠ 这条守的是**接线**，不是文案。
+@pytest.mark.parametrize(("provider", "expected"), [
+    ("openai", ("地址", "凭证", "模型名")),
+    ("ollama", ("http://localhost:11434", "模型是否已经下载")),
+    ("codex_cli", ("本机", "安装", "登录")),
+])
+def test_服务类失败必须带上按当前配置的下一步(provider, expected, monkeypatch):
+    from app.backend.config import config
+    from core import cli_agents
 
-    ⇒ `_degraded_hint()` 算好了「你现在配的是哪个服务、哪个模型、具体查哪里」，
-      却**从来没有被调用过**（全仓只有一条测试在调它）
-      ⇒ ⇒ 用户看到的只有通用说法「请检查地址、端口或服务是否启动」
-      ⇒ ⇒ 这是本仓反复吃亏的那族：「**载荷算对了但没投递**」。
-    ⇒ ⇒ 现在它接在 `_friendly_llm_failure`（三条失败路径的唯一收口）上。
-    """
     C = _import()
-    e = urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
-    out = C._friendly_llm_failure(e)
-    assert "当前配置" in out, (
-        "连不上模型服务时，失败说明里没有「当前配置」⇒ "
-        "用户不知道自己该去查哪个服务、哪个模型：" + out)
-    # 还要能指出**去哪儿点**
-    assert "测试当前填写" in out, out
+    monkeypatch.setattr(cli_agents, "find_agent_binary", lambda provider: "/fixture/codex")
+    monkeypatch.setattr(config, "llm", {
+        "provider": provider,
+        "ollama_model": "fixture-model",
+        "llm_model": "fixture-model",
+        "llm_base_url": "" if provider == "ollama" else "https://example.invalid/v1",
+        "llm_api_key": "fixture-key",
+    })
+    error = urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+    message = C._friendly_llm_failure(error)
+    assert f"当前配置：{provider} · fixture-model" in message
+    assert all(word in message for word in expected), message
+    assert "测试当前填写" not in message
 
 
 def test_输出上限类失败不许带服务类建议():

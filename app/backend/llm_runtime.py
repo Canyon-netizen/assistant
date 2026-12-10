@@ -31,6 +31,18 @@ def normalize_base_url(provider, base_url):
     return url
 
 
+def model_service_recovery_hint(provider: str, public_base_url: str = "") -> str:
+    from core.cli_agents import is_cli_agent_provider
+
+    if provider == "ollama":
+        service = f"Ollama 服务 {public_base_url}" if public_base_url else "Ollama 服务"
+        return (f"检查 {service} 是否在运行、所选模型是否已经下载。"
+                "使用自定义地址时，请核对服务端口。")
+    if is_cli_agent_provider(provider):
+        return "确认本机已安装对应的命令行工具，并完成该工具要求的登录后重试。"
+    return "检查此服务的地址、所需凭证和模型名。服务端错误可稍后重试。"
+
+
 @dataclass(frozen=True)
 class LLMTarget:
     provider: str
@@ -67,7 +79,7 @@ class LLMTarget:
             elif not key:
                 reason = '未配置 API Key'
             elif not model:
-                reason = '未选择本地模型（设置 → LLM → Ollama 模型）' if provider == 'ollama' else '未配置模型名'
+                reason = '未选择本地 Ollama 模型' if provider == 'ollama' else '未配置模型名'
         except ValueError:
             reason = 'Base URL 无法解析'
         return cls(provider, model, base, key, reason)

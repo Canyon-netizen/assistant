@@ -168,6 +168,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const [paperQuery, setPaperQuery] = useState('')
   const [paperFilters, setPaperFilters] = useState<PaperListFilters>({})
   const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
+  const [paperHitSummary, setPaperHitSummary] = useState<NexusPapersResponse['hit_summary']>()
   const [arxivImport, setArxivImport] = useState('')
   const [papers, setPapers] = useState<readonly NexusPaperItem[]>([])
   const [paperStats, setPaperStats] = useState<NexusPaperStatsResponse | null>()
@@ -264,6 +265,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
     setPapersLoading(true)
     setPapersFailed(false)
     setPapersDegraded(false)
+    setPaperHitSummary(undefined)
     setTranslationFailed(false)
     void fetchPaperStats(fetcher).catch(() => null).then(stats => {
       if (requestId === paperRequestId.current) setPaperStats(stats)
@@ -274,6 +276,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
       const loadedPapers = listRes.papers ?? []
       setPapers(loadedPapers)
       setPaperFacets(listRes.facets)
+      setPaperHitSummary(listRes.hit_summary)
       setPapersDegraded(Boolean(listRes.degraded))
       setPapersLoading(false)
 
@@ -733,6 +736,13 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
             {papersSub === 'library' && papersFailed && <p role="alert">{t('papers.loadFailed')}</p>}
             {papersSub === 'library' && papersDegraded && <p role="status">{t('papers.partialResults')}</p>}
+            {papersSub === 'library' && paperHitSummary && (
+              paperHitSummary.body_filter === 'on'
+                ? paperHitSummary.refs_only > 0 && (
+                    <p role="status">{t('papers.filteredReferences', { count: String(paperHitSummary.refs_only) })}</p>
+                  )
+                : <p role="status">{t('papers.referenceFilterUnavailable')}</p>
+            )}
             {papersSub === 'alerts' && alertsLoading && <p role="status">{t('papers.alertsLoading')}</p>}
             {papersSub === 'alerts' && alertsFailed && <p role="alert">{t('papers.alertsFailed')}</p>}
             {papersSub === 'alerts' && alertLoad?.kind === 'unknown' && <p role="alert">{t('papers.alertsUnknown')}</p>}

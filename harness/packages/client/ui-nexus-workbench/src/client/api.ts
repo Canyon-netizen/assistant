@@ -166,8 +166,17 @@ export async function fetchPapers(
   if (degraded && matched.size === 0) {
     throw new NexusApiError(503, 'paper-search-incomplete', 'Local paper search could not finish')
   }
-  const facets = results[1].status === 'fulfilled' ? results[1].value.facets : undefined
-  return { status: 'ok', degraded, papers: [...matched.values()], count: matched.size, ...(facets ? { facets } : {}) }
+  const fullText = results[1].status === 'fulfilled' ? results[1].value : undefined
+  const facets = fullText?.facets
+  const hitSummary = fullText?.degraded ? undefined : fullText?.hit_summary
+  return {
+    status: 'ok',
+    degraded,
+    papers: [...matched.values()],
+    count: matched.size,
+    ...(facets ? { facets } : {}),
+    ...(hitSummary ? { hit_summary: hitSummary } : {}),
+  }
 }
 
 export async function fetchPaperStats(fetcher: Fetcher = fetch): Promise<NexusPaperStatsResponse> {

@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
 from db import connect
+from db.fts_shape import fts_insert_chunk
 from mcp_server import server, state, tools
 from mcp_server.server import Service, TokenGate, build_app, build_server, serve
 
@@ -42,6 +43,37 @@ def test_tools_annotations_and_schema(service):
             assert tool.annotations.destructive_hint is False
         assert tool.output_schema["type"] == "object"
     assert _events(service) == []
+
+
+def test_search_exposes_reference_and_citation_filter_counts(dbs, library, service):
+    conn, _, _ = dbs
+    paper_id = library['ids'][0]
+    records = [
+        ('References', 'The gamma research bibliography includes supporting publications.'),
+        ('Methods', ('gamma alpha augmented generation was studied by Smith, J. and Doe, A. in '
+                     'Proceedings of NeurIPS, 2020. Another one by Brown, K. appeared in ICML, '
+                     '2021. More refs: Lee, D. ACL 2022.')),
+    ]
+    with conn:
+        for seq, (section, text) in enumerate(records, 3):
+            inserted = conn.execute(
+                'INSERT INTO chunks(paper_id,seq,text,section,tokens) VALUES (?,?,?,?,?)',
+                (paper_id, seq, text, section, len(text) // 4),
+            )
+            fts_insert_chunk(conn, inserted.lastrowid, text, paper_id)
+
+    async def search():
+        async with Client(build_server(service)) as client:
+            return await client.call_tool('papers_search', {'query': 'gamma', 'k': 4})
+
+    response = anyio.run(search)
+    assert response.is_error is False
+    result = response.structured_content
+
+    assert result['filtered_chunks'] == {'dropped_refs': 1, 'dropped_cites': 1}
+    assert result['items']
+    assert all(item['section'] != 'References' and 'Smith, J.' not in item['why']
+               for item in result['items'])
 
 
 def test_compare_matrix_preview_through_sdk(service, library):
