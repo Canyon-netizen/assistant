@@ -424,7 +424,6 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
       ? t('status.mcpConnecting')
       : t('status.mcpUnavailable')
   const bjWindow = getBeijingWindowInfo()
-  const backendUrl = bridgeStatus?.backend.url ?? 'http://127.0.0.1:7860'
   const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
 
   return (
@@ -453,14 +452,6 @@ export function NexusWorkbenchPage({ onStartChat, fetcher = fetch, t }: NexusWor
             >
               {t('action.refresh')}
             </button>
-            <a
-              className={css.btn}
-              href={backendUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t('action.openClassic')}
-            </a>
           </div>
         </header>
 
