@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,7 +10,7 @@ import {
   type StreamChunk,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CodexLiveSessionManager,
   extractSystemAndTranscript,
@@ -30,6 +30,56 @@ function makeFakeExecutable(scriptBody: string): string {
   writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}`, 'utf8')
   chmodSync(file, 0o755)
   return file
+}
+
+function makeWaitingCodex(wait: 'initialize' | 'text' | 'tool' | 'reconnect'): string {
+  return makeFakeExecutable(`
+    import { writeFileSync } from 'node:fs'
+    import readline from 'node:readline'
+    const lines = readline.createInterface({ input: process.stdin })
+    const send = value => process.stdout.write(JSON.stringify(value) + '\\n')
+    const wait = ${JSON.stringify(wait)}
+    for await (const line of lines) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'initialize') {
+        writeFileSync(new URL('./child.pid', import.meta.url), String(process.pid))
+        if (wait !== 'initialize') send({ id, result: {} })
+      } else if (method === 'thread/start') {
+        send({ id, result: { thread: { id: 'live-thread' } } })
+      } else if (method === 'turn/start') {
+        send({ id, result: { turn: { id: 'live-turn' } } })
+        if (wait === 'tool') {
+          send({ id: 'tool-rpc', method: 'item/tool/call', params: { callId: 'pending', tool: 'example' } })
+        } else if (wait === 'reconnect') {
+          send({
+            method: 'error',
+            params: {
+              threadId: 'live-thread',
+              turnId: 'live-turn',
+              willRetry: true,
+              error: { message: 'Temporary connection drop' },
+            },
+          })
+        } else {
+          send({ method: 'item/agentMessage/delta', params: { delta: 'In progress' } })
+        }
+      }
+    }
+  `)
+}
+
+async function waitingCodexPid(binary: string): Promise<number> {
+  return vi.waitFor(() => {
+    const pid = Number(readFileSync(path.join(path.dirname(binary), 'child.pid'), 'utf8'))
+    expect(pid).toBeGreaterThan(0)
+    return pid
+  }, { timeout: 2_000 })
+}
+
+async function expectChildExit(pid: number): Promise<void> {
+  await vi.waitFor(() => {
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+  }, { timeout: 2_000 })
 }
 
 afterEach(() => {
@@ -122,7 +172,7 @@ async function runCodexNotificationFixture(
     }
     return chunks
   } finally {
-    sessions.disposeAll()
+    await sessions.disposeAll()
   }
 }
 
@@ -165,6 +215,142 @@ describe('codex app-server adapter', () => {
       type: 'finish',
       reason: { kind: 'error', failure: { code: 'PROVIDER_ERROR', message: `Codex App Server ${message}` } },
     })
+  })
+
+  it('reports an abort during initialization as cancellation', async () => {
+    const cli = makeWaitingCodex('initialize')
+    const sessions = new CodexLiveSessionManager()
+    const controller = new AbortController()
+    const stream = sessions.streamTurn(cli, {
+      provider: 'codex-cli', model: 'gpt-6.2-sol', messages: [], signal: controller.signal,
+    }, 12_000)
+    const first = stream.next()
+    try {
+      const pid = await waitingCodexPid(cli)
+      controller.abort()
+      await expect(first).resolves.toMatchObject({ value: { type: 'finish', reason: { kind: 'aborted' } } })
+      await expectChildExit(pid)
+    } finally {
+      controller.abort()
+      await first
+      await stream.return(undefined)
+      await sessions.disposeAll()
+    }
+  })
+
+  it('finishes as aborted when a consumer cancels between streamed chunks', async () => {
+    const cli = makeWaitingCodex('text')
+    const sessions = new CodexLiveSessionManager()
+    const controller = new AbortController()
+    const stream = sessions.streamTurn(cli, {
+      provider: 'codex-cli', model: 'gpt-6.2-sol', messages: [], signal: controller.signal,
+    }, 12_000)
+    try {
+      await expect(stream.next()).resolves.toMatchObject({ value: { type: 'block-start' } })
+      await expect(stream.next()).resolves.toMatchObject({ value: { type: 'text-delta' } })
+      controller.abort()
+      await expect(stream.next()).resolves.toMatchObject({ value: { type: 'block-end' } })
+      await expect(stream.next()).resolves.toMatchObject({ value: { type: 'finish', reason: { kind: 'aborted' } } })
+      await expect(stream.next()).resolves.toMatchObject({ done: true })
+      await expectChildExit(await waitingCodexPid(cli))
+    } finally {
+      controller.abort()
+      await stream.return(undefined)
+      await sessions.disposeAll()
+    }
+  })
+
+  it('closes a suspended tool turn when the caller cancels without resuming it', async () => {
+    const cli = makeWaitingCodex('tool')
+    const sessions = new CodexLiveSessionManager()
+    const controller = new AbortController()
+    const stream = sessions.streamTurn(cli, {
+      provider: 'codex-cli', model: 'gpt-6.2-sol', messages: [], signal: controller.signal,
+    }, 12_000)
+    try {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of stream) chunks.push(chunk)
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
+      controller.abort()
+      await expectChildExit(await waitingCodexPid(cli))
+    } finally {
+      controller.abort()
+      await stream.return(undefined)
+      await sessions.disposeAll()
+    }
+  })
+
+  it('awaits active Codex processes on disposal even when their consumers are paused', async () => {
+    const cli = makeWaitingCodex('text')
+    const sessions = new CodexLiveSessionManager()
+    const stream = sessions.streamTurn(cli, { provider: 'codex-cli', model: 'gpt-6.2-sol', messages: [] }, 12_000)
+    try {
+      await expect(stream.next()).resolves.toMatchObject({ value: { type: 'block-start' } })
+      const pid = await waitingCodexPid(cli)
+      await sessions.disposeAll()
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    } finally {
+      await stream.return(undefined)
+      await sessions.disposeAll()
+    }
+  })
+
+  it('cancels and reaps a Codex process while it is reconnecting', async () => {
+    const cli = makeWaitingCodex('reconnect')
+    const sessions = new CodexLiveSessionManager()
+    const controller = new AbortController()
+    let reconnects = 0
+    const chunks: StreamChunk[] = []
+    try {
+      for await (const chunk of sessions.streamTurn(cli, {
+        provider: 'codex-cli',
+        model: 'gpt-6.2-sol',
+        messages: [],
+        signal: controller.signal,
+        onProviderReconnecting: () => {
+          reconnects += 1
+          controller.abort()
+        },
+      }, 12_000)) {
+        chunks.push(chunk)
+      }
+      expect(reconnects).toBe(1)
+      expect(chunks).toEqual([{
+        type: 'finish',
+        reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Codex request aborted' } },
+      }])
+      await expectChildExit(await waitingCodexPid(cli))
+    } finally {
+      controller.abort()
+      await sessions.disposeAll()
+    }
+  })
+
+  it('disposes a reconnecting Codex process without false terminal failure', async () => {
+    const cli = makeWaitingCodex('reconnect')
+    const sessions = new CodexLiveSessionManager()
+    let reconnecting!: () => void
+    const sawReconnect = new Promise<void>((resolve) => { reconnecting = resolve })
+    const stream = sessions.streamTurn(cli, {
+      provider: 'codex-cli',
+      model: 'gpt-6.2-sol',
+      messages: [],
+      onProviderReconnecting: reconnecting,
+    }, 12_000)
+    const next = stream.next()
+    try {
+      await sawReconnect
+      const pid = await waitingCodexPid(cli)
+      await sessions.disposeAll()
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+      await expect(next).resolves.toMatchObject({
+        value: { type: 'finish', reason: { kind: 'aborted' } },
+      })
+    } finally {
+      await next
+      await stream.return(undefined)
+      await sessions.disposeAll()
+    }
   })
 
   it('syncs reasoning efforts/config, passes effort verbatim, and reverse-maps mcp__ tool calls', async () => {
@@ -320,7 +506,7 @@ describe('codex app-server adapter', () => {
       },
     })
     expect(step3Chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
-    sessions.disposeAll()
+    await sessions.disposeAll()
   })
 })
 
@@ -443,7 +629,7 @@ describe('sanitizeCliSubprocessEnv', () => {
       const textChunk = chunks.find(c => c.type === 'text-delta')
       expect(textChunk).toMatchObject({ type: 'text-delta', text: 'proxy=none,cert=none' })
     } finally {
-      sessions.disposeAll()
+      await sessions.disposeAll()
       if (prevProxy === undefined) delete process.env.HTTPS_PROXY
       else process.env.HTTPS_PROXY = prevProxy
       if (prevCert === undefined) delete process.env.SSL_CERT_FILE

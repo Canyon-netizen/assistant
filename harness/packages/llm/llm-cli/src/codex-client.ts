@@ -32,6 +32,8 @@ function redactProviderLine(line: string): string {
 export class JsonRpcLineProcess {
   readonly tempDir: string
   private readonly child: ChildProcess
+  private readonly exited: Promise<void>
+  private closing?: Promise<void>
   private readonly queue: Array<JsonRpcMessage | null> = []
   private readonly waiters: Array<(msg: JsonRpcMessage | null) => void> = []
   private readonly stderrLines: string[] = []
@@ -83,8 +85,17 @@ export class JsonRpcLineProcess {
         stderrBuffer = ''
       }
     })
-    this.child.on('exit', () => this.push(null))
-    this.child.on('error', () => this.push(null))
+    this.exited = new Promise((resolve) => {
+      const finish = (): void => {
+        this.push(null)
+        resolve()
+      }
+      this.child.once('exit', finish)
+      this.child.on('error', () => {
+        if (this.child.pid === undefined) finish()
+      })
+    })
+    this.child.stdin?.on('error', () => this.push(null))
   }
 
   private pushStderrLine(rawLine: string): void {
@@ -152,6 +163,7 @@ export class JsonRpcLineProcess {
     signal?: AbortSignal,
     deferred?: JsonRpcMessage[],
   ): Promise<Record<string, unknown>> {
+    signal?.throwIfAborted()
     this.nextId += 1
     const id = this.nextId
     this.send({ id, method, params })
@@ -184,22 +196,34 @@ export class JsonRpcLineProcess {
     this.send({ id: msg.id, error: { code: -32601, message: 'unauthorized' } })
   }
 
-  close(): void {
-    if (this.closed) return
+  /**
+   * Stop the JSON-RPC child and release its pipes and working directory.
+   * @returns completion after the child exits and cleanup settles.
+   */
+  close(): Promise<void> {
+    if (this.closing !== undefined) return this.closing
     this.closed = true
     while (this.waiters.length > 0) {
       this.waiters.shift()?.(null)
     }
+    let forceTimer: ReturnType<typeof setTimeout> | undefined
     if (this.child.exitCode === null && this.child.signalCode === null) {
       try { this.child.kill('SIGTERM') } catch { /* ignore */ }
-      const forceTimer = setTimeout(() => {
+      forceTimer = setTimeout(() => {
         if (this.child.exitCode === null && this.child.signalCode === null) {
           try { this.child.kill('SIGKILL') } catch { /* ignore */ }
         }
       }, 1000)
       forceTimer.unref()
     }
-    try { rmSync(this.tempDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    this.closing = this.exited.then(() => {
+      clearTimeout(forceTimer)
+      this.child.stdin?.destroy()
+      this.child.stdout?.destroy()
+      this.child.stderr?.destroy()
+      try { rmSync(this.tempDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    })
+    return this.closing
   }
 }
 
@@ -361,7 +385,7 @@ export async function readCodexAccountAndModels(
       configuredReasoningEffort,
     }
   } finally {
-    proc.close()
+    await proc.close()
   }
 }
 
@@ -381,6 +405,7 @@ interface SuspendedCodexTurn {
   blockIndex: number
   lastActivityAt: number
   reportedTotal?: CodexTokenCounts
+  detachSuspensionAbort?: (() => void) | undefined
 }
 
 interface CodexTokenCounts {
@@ -472,6 +497,11 @@ function mapEffort(effort: string | undefined): string | undefined {
   return VALID_CODEX_EFFORTS.has(trimmed) ? trimmed : undefined
 }
 
+const CODEX_ABORTED = {
+  type: 'finish',
+  reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Codex request aborted' } },
+} as const satisfies StreamChunk
+
 /**
  * Manages live `codex app-server` turns, including suspending on `item/tool/call`
  * so DSH can run tools (including Nexus MCP tools) and resuming the exact turn
@@ -479,6 +509,8 @@ function mapEffort(effort: string | undefined): string | undefined {
  */
 export class CodexLiveSessionManager {
   private readonly pendingByCallId = new Map<string, SuspendedCodexTurn>()
+  private readonly processes = new Set<JsonRpcLineProcess>()
+  private readonly disposal = new AbortController()
   private readonly reapTimer: ReturnType<typeof setInterval>
 
   constructor() {
@@ -488,27 +520,40 @@ export class CodexLiveSessionManager {
 
   private reapExpired(): void {
     const cutoff = Date.now() - 5 * 60_000
-    for (const [callId, turn] of this.pendingByCallId) {
-      if (turn.lastActivityAt < cutoff) {
-        this.cleanupTurn(turn)
-        this.pendingByCallId.delete(callId)
-      }
+    for (const turn of this.pendingByCallId.values()) {
+      if (turn.lastActivityAt < cutoff) void this.cleanupTurn(turn)
     }
   }
 
-  private cleanupTurn(turn: SuspendedCodexTurn): void {
+  private async closeProcess(proc: JsonRpcLineProcess): Promise<void> {
+    await proc.close()
+    this.processes.delete(proc)
+  }
+
+  private async cleanupTurn(turn: SuspendedCodexTurn): Promise<void> {
+    turn.detachSuspensionAbort?.()
     for (const id of turn.pendingRequests.keys()) {
       this.pendingByCallId.delete(id)
     }
     turn.pendingRequests.clear()
-    turn.proc.close()
+    await this.closeProcess(turn.proc)
   }
 
-  disposeAll(): void {
+  private watchSuspendedTurn(turn: SuspendedCodexTurn, signal: AbortSignal): void {
+    const onAbort = (): void => { void this.cleanupTurn(turn) }
+    turn.detachSuspensionAbort = () => { signal.removeEventListener('abort', onAbort) }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+
+  /**
+   * Disallow new turns and stop every active or suspended Codex child.
+   * @returns completion after all owned children exit.
+   */
+  async disposeAll(): Promise<void> {
     clearInterval(this.reapTimer)
-    const turns = new Set(this.pendingByCallId.values())
-    this.pendingByCallId.clear()
-    for (const turn of turns) turn.proc.close()
+    this.disposal.abort()
+    await Promise.all([...this.processes].map(proc => this.closeProcess(proc)))
   }
 
   async *streamTurn(
@@ -516,6 +561,13 @@ export class CodexLiveSessionManager {
     options: GenerateOptions,
     timeoutMs: number,
   ): AsyncGenerator<StreamChunk> {
+    const signal = options.signal === undefined
+      ? this.disposal.signal
+      : AbortSignal.any([options.signal, this.disposal.signal])
+    if (signal.aborted) {
+      yield CODEX_ABORTED
+      return
+    }
     const trailingTools = extractTrailingToolResults(options.messages)
     let turn: SuspendedCodexTurn | undefined
 
@@ -528,6 +580,8 @@ export class CodexLiveSessionManager {
     }
 
     if (turn !== undefined) {
+      turn.detachSuspensionAbort?.()
+      turn.detachSuspensionAbort = undefined
       turn.lastActivityAt = Date.now()
       for (const item of trailingTools) {
         const req = turn.pendingRequests.get(item.callId)
@@ -545,7 +599,10 @@ export class CodexLiveSessionManager {
     } else {
       const deadlineMs = Date.now() + timeoutMs
       const cleanEnv = await sanitizeCliSubprocessEnv()
-      const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'], cleanEnv)
+      if (signal.aborted) {
+        yield CODEX_ABORTED
+        return
+      }
       const { systemPrompt, userPrompt } = extractSystemAndTranscript(options)
       const { dynamicTools, codexToDsh } = toCodexDynamicToolsWithMap(options.tools)
       const threadParams: Record<string, unknown> = {
@@ -557,14 +614,16 @@ export class CodexLiveSessionManager {
       if (options.model) threadParams.model = options.model
       if (dynamicTools.length > 0) threadParams.dynamicTools = dynamicTools
 
+      const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'], cleanEnv)
+      this.processes.add(proc)
       try {
         await proc.request('initialize', {
           clientInfo: { name: 'nexus-dsh', version: '1.0' },
           capabilities: { experimentalApi: true },
-        }, deadlineMs, options.signal)
+        }, deadlineMs, signal)
         proc.send({ method: 'initialized' })
 
-        const threadRes = await proc.request('thread/start', threadParams, deadlineMs, options.signal)
+        const threadRes = await proc.request('thread/start', threadParams, deadlineMs, signal)
         const threadObj = threadRes.thread as { id?: unknown } | undefined
         const threadId = typeof threadObj?.id === 'string' ? threadObj.id : ''
         if (!threadId) throw new Error('Codex did not return thread id')
@@ -578,7 +637,7 @@ export class CodexLiveSessionManager {
         if (effort) turnParams.effort = effort
 
         const deferred: JsonRpcMessage[] = []
-        const turnRes = await proc.request('turn/start', turnParams, deadlineMs, options.signal, deferred)
+        const turnRes = await proc.request('turn/start', turnParams, deadlineMs, signal, deferred)
         const turnObj = turnRes.turn as { id?: unknown } | undefined
         const turnId = typeof turnObj?.id === 'string' ? turnObj.id : ''
         if (!turnId) throw new Error('Codex did not return turn id')
@@ -595,7 +654,11 @@ export class CodexLiveSessionManager {
           lastActivityAt: Date.now(),
         }
       } catch (err) {
-        proc.close()
+        await this.closeProcess(proc)
+        if (signal.aborted) {
+          yield CODEX_ABORTED
+          return
+        }
         yield {
           type: 'finish',
           reason: {
@@ -627,21 +690,18 @@ export class CodexLiveSessionManager {
     }
 
     try {
-      while (!options.signal?.aborted) {
+      while (true) {
         const msg = turn.deferred.length > 0
           ? (turn.deferred.shift() ?? null)
-          : await turn.proc.nextMessage(turn.deadlineMs, options.signal)
+          : await turn.proc.nextMessage(turn.deadlineMs, signal)
+        if (signal.aborted) {
+          turn.proc.send({ id: 999_999, method: 'turn/interrupt', params: { threadId: turn.threadId, turnId: turn.turnId } })
+          const closed = closeOpenBlock()
+          if (closed) yield closed
+          yield CODEX_ABORTED
+          return
+        }
         if (msg === null) {
-          if (options.signal?.aborted) {
-            turn.proc.send({ id: 999_999, method: 'turn/interrupt', params: { threadId: turn.threadId, turnId: turn.turnId } })
-            const closed = closeOpenBlock()
-            if (closed) yield closed
-            yield {
-              type: 'finish',
-              reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Codex request aborted' } },
-            }
-            return
-          }
           const closed = closeOpenBlock()
           if (closed) yield closed
           const tail = turn.proc.getStderrTail()
@@ -681,6 +741,7 @@ export class CodexLiveSessionManager {
             this.pendingByCallId.set(callId, turn)
             turn.lastActivityAt = Date.now()
             suspended = true
+            this.watchSuspendedTurn(turn, signal)
             const usage = usageSinceLastStep(turn, latestUsage)
             if (usage !== undefined) yield { type: 'usage', usage }
             yield { type: 'finish', reason: { kind: 'tool-calls' } }
@@ -800,7 +861,7 @@ export class CodexLiveSessionManager {
       }
     } finally {
       if (!suspended) {
-        this.cleanupTurn(turn)
+        await this.cleanupTurn(turn)
       }
     }
   }
