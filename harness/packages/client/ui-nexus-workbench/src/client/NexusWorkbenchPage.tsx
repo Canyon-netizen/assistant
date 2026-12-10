@@ -43,6 +43,7 @@ import {
 import { BackendSupervisorCard } from './BackendSupervisorCard.tsx'
 import { PaperLibraryBadges, PaperLibraryFilters } from './PaperLibraryFilters.tsx'
 import { PaperProjectCollector } from './PaperProjectCollector.tsx'
+import { PaperSearchEvidence } from './PaperSearchEvidence.tsx'
 import { SupportPanel } from './SupportPanel.tsx'
 import type { PlanTarget } from './project-plan-api.ts'
 import type { TopicEntry } from './topic-api.ts'
@@ -754,6 +755,8 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                   const displayAbstract = (!showOriginal && zhEntry?.abstractZh) || detailPaper.abstract || paper.abstract
                   const hasZh = Boolean(zhEntry?.abstractZh)
                   const digestContent = detailState?.digest?.record?.digest
+                  const hit = paper.hit
+                  const hasHit = typeof hit?.text === 'string' && hit.text.trim().length > 0
 
                   return (
                     <article key={paper.id} className={css.card}>
@@ -787,7 +790,8 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
                           </button>
                         </div>
                       </div>
-                      {displayAbstract && !isOpen && <p className={css.excerpt}>{displayAbstract}</p>}
+                      {hasHit && <PaperSearchEvidence hit={hit} expanded={isOpen} t={t} />}
+                      {!hasHit && displayAbstract && !isOpen && <p className={css.excerpt}>{displayAbstract}</p>}
                       {isOpen && (
                         <div className={css.detailDrawer}>
                           {detailState?.loading && <span className={css.meta}>{t('papers.detailLoading')}</span>}

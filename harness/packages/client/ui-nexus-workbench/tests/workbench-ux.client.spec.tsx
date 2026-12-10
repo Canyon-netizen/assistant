@@ -18,6 +18,45 @@ function statusResponse(): Response {
   })
 }
 
+it('shows the matched section and keeps nearby context distinct from the actual hit', async () => {
+  const paper = { id: 'evidence', title: 'Evidence from the original text', abstract: 'The paper abstract.' }
+  const passage = '<b>Literal manuscript markup</b>'
+  const hit = {
+    section: 'Results', text: passage, truncated: true, quotable: false,
+    context: { section: 'Discussion', text: 'Readable nearby context.' },
+  }
+  const fetcher = async (input: string | URL) => {
+    const url = new URL(String(input), 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers/stats') return Response.json({ status: 'ok', papers: 1, chunks: 2 })
+    if (url.pathname === '/nexus/api/papers' && url.searchParams.has('q')) {
+      return Response.json({ status: 'ok', papers: url.searchParams.get('scope') === 'metadata'
+        ? [paper] : [{ ...paper, hit }],
+      })
+    }
+    if (url.pathname === '/nexus/api/papers') return Response.json({ status: 'ok', papers: [paper] })
+    if (url.pathname === '/nexus/api/papers/evidence') return Response.json(paper)
+    return Response.json({ translations: {}, today_todos: [], jobs: [] })
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  const nav = within(view.getByRole('navigation', { name: t('title') }))
+  fireEvent.click(nav.getByRole('button', { name: t('tab.papers') }))
+  await view.findByText(paper.abstract)
+  expect(view.queryByText('Search match · Results')).toBeNull()
+
+  fireEvent.change(view.getByRole('searchbox'), { target: { value: 'markup' } })
+  fireEvent.click(view.getByRole('button', { name: t('papers.searchButton') }))
+  await view.findByText('Search match · Results')
+  expect(view.getByText(passage + '…').querySelector('b')).toBeNull()
+  expect(view.getByText('Check the original before quoting this excerpt.')).toBeTruthy()
+  expect(view.queryByText('Readable nearby context.')).toBeNull()
+
+  fireEvent.click(view.getByRole('button', { name: t('papers.detailShow') }))
+  await view.findByText('Nearby text · Discussion')
+  expect(view.getByText('Readable nearby context.')).toBeTruthy()
+  await view.findByText(paper.abstract)
+})
+
 it('opens on Today and keeps local paper search independent of model translation', async () => {
   const paper = { id: 'paper-1', title: 'English test paper', abstract: 'English test abstract.' }
   const fetcher = vi.fn(async (input: string | URL, _init?: RequestInit) => {

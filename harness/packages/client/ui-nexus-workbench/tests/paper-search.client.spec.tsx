@@ -18,6 +18,19 @@ describe('workbench paper search', () => {
     expect(result.papers.map(paper => paper.id)).toEqual(['title-only', 'both', 'body-only'])
   })
 
+  it('preserves body evidence for a duplicate selected from the metadata results', async () => {
+    const hit = { text: 'Matched evaluation passage', section: 'Evaluation' }
+    const fetcher: Fetcher = async input => Response.json({ status: 'ok', papers: scopeOf(input) === 'metadata'
+      ? [{ id: 'both', title: 'Metadata title' }, { id: 'title-only', title: 'Title only' }]
+      : [{ id: 'body-only', title: 'Body only' }, { id: 'both', title: 'Other title', hit }],
+    })
+    const result = await fetchPapers(fetcher, 'evidence fidelity', 2)
+    expect(result.papers).toEqual([
+      { id: 'both', title: 'Metadata title', hit },
+      { id: 'body-only', title: 'Body only' },
+    ])
+  })
+
   it('requests only the original list for a blank query', async () => {
     const fetcher = vi.fn<Fetcher>(async () => response('latest'))
 
