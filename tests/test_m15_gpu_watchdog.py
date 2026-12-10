@@ -290,6 +290,7 @@ def test_push_test_endpoint_validates_and_uses_saved_configuration(app_environme
         result = response.json()
         assert set(result) == {"status", "channel", "sent", "failed", "detail"}
         assert result["status"] == "ok" and result["channel"] == "feishu" and result["sent"] == 1
+        assert result["detail"] == "消息平台已接受发送请求。请在接收端确认收件。"
         sent = calls[-1][1]
         assert sent["receive_id"] == "ou_override" and sent["msg_type"] == "interactive"
         card = json.loads(sent["content"])

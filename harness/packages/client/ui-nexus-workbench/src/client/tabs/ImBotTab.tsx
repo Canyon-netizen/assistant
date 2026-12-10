@@ -189,7 +189,8 @@ export function ImBotTab({ fetcher, t }: ImBotTabProps) {
     setStatusMsg('')
     try {
       const res = await sendImPushTest(channel, fetcher)
-      setStatusMsg(typeof res.message === 'string' ? res.message : `${channel} push test sent`)
+      const detail = typeof res.detail === 'string' ? res.detail.trim() : ''
+      setStatusMsg(detail || t('im.testPushNoResult'))
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err))
     }

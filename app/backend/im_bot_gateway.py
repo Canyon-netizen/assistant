@@ -2052,9 +2052,9 @@ class IMConnectorManager:
         failed = sum(result["failed"] for result in outcomes.values())
         cancelled = sum(result.get("cancelled", 0) for result in outcomes.values())
         details = [result["detail"] for result in outcomes.values() if result["detail"]]
-        detail = " ".join(details) if details else (
-            "测试或告警消息已送达。" if sent else "请先启用并配置飞书或 Telegram 推送。"
-        )
+        if sent:
+            details.insert(0, "消息平台已接受发送请求。请在接收端确认收件。")
+        detail = " ".join(details) or "请先启用并配置飞书或 Telegram 推送。"
         return {"status": "ok" if sent else "failed", "sent": sent, "failed": failed, "cancelled": cancelled,
                 "detail": detail, "channels": outcomes}
 
