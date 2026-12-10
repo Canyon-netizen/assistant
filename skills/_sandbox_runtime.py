@@ -1,8 +1,7 @@
 """python_sandbox 子进程运行时守卫 —— 审计钩子 + 内建函数净化 + 资源限额。
 
-由 python_sandbox.run() 以
-    python -c "import skills._sandbox_runtime as rt; rt.main()"
-的方式加载，本模块只在子进程内运行，不与服务进程共享状态
+由 python_sandbox.run() 在子进程内按文件路径执行，不导入 skills 包。
+运行时守卫不与服务进程共享状态
 （sys.addaudithook 注册后无法移除，绝不能装到 server 进程上）。
 
 内建净化的设计约束（2026-09-20 实测于 CPython 3.9 / macOS）：
@@ -269,7 +268,7 @@ def main():
     """子进程入口：先读并编译用户脚本（此时内建仍完好），再装守卫并执行。"""
     if len(sys.argv) < 2:
         print(
-            "usage: python -c 'import skills._sandbox_runtime as rt; rt.main()' <script.py> [strict=0|1]",
+            "usage: python skills/_sandbox_runtime.py <script.py> [strict=0|1]",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -295,6 +294,9 @@ def main():
     cfg = limits_from_env()
     applied = _apply_rlimits(cfg.get("memory_mb"), cfg.get("cpu_seconds"))
     mem_mb = cfg.get("memory_mb")
+    linux_address_space_limited = (
+        sys.platform.startswith("linux") and "RLIMIT_AS" in applied.get("memory_rlimits", ())
+    )
     if mem_mb and (sys.platform == "darwin" or not applied.get("memory_rlimits")):
         # macOS 上内核不接受内存 rlimit，用轮询看门狗兜底
         applied["memory_watchdog"] = True
@@ -329,14 +331,18 @@ def main():
     except PermissionError as e:
         print(f"sandbox blocked: {e}", file=sys.stderr)
         raise SystemExit(3)
-    except SystemExit:
-        raise
-    except Exception:
-        # 用户代码抛出的其他异常正常向上传播
-        raise
+    except MemoryError:
+        if not linux_address_space_limited:
+            raise
+        print(
+            f"sandbox memory limit exceeded: allocation failed under the {mem_mb}MB address-space limit",
+            file=sys.stderr,
+        )
+        raise SystemExit(137) from None
     finally:
-        # 退出前终检：抓住"单次大分配完成即退出"、快于看门狗轮询窗口的情形
-        if mem_mb:
+        # Linux 已有内核硬限额。ru_maxrss 可能含 exec 前的峰值，不能据此误报。
+        # 其他平台或内核限额不可用时，仍用退出峰值补充看门狗。
+        if mem_mb and not linux_address_space_limited:
             _check_peak_memory(int(mem_mb))
         # 把被拦截的事件写入 stderr，父进程可以解析
         for event in blocked:
