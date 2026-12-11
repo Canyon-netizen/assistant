@@ -27,8 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-SKILLS = ROOT / "skills"
+from tests.skill_discovery import get_skill_file_path, get_skill_modules
 
 
 def 输入类字段(py: Path):
@@ -79,14 +78,15 @@ def 找漂移(dataclass, schema):
 
 
 def _两侧一致的():
-    for y in sorted(SKILLS.glob("*.yaml")):
-        py = y.with_suffix(".py")
-        if not py.exists():
+    for name in get_skill_modules():
+        py = get_skill_file_path(name)
+        schema = get_skill_file_path(name, ".yaml")
+        if py is None or schema is None:
             continue
         声明 = 输入类字段(py)
         if 声明 is None:
             continue   # 非 dataclass 型：YAML↔签名那条边界是另一件事
-        yield y.stem, 声明, schema字段(y)
+        yield name, 声明, schema字段(schema)
 
 
 @pytest.fixture(scope="module")
@@ -163,9 +163,15 @@ class Test双向一致:
 #     它是成败的唯一权威标志，而失败时 results 里塞的是一条错误条目
 #     （长度 1 不是 0），光看 results 永远分不出「搜到 1 条」和「全军覆没」。
 
-def test_web_search的输出schema必须声明ok():
-    import yaml as _yaml
-    规则 = 输出schema字段(SKILLS / "web_search.yaml")
+@pytest.fixture(scope="module")
+def web_search_schema():
+    schema = get_skill_file_path("web_search", ".yaml")
+    assert schema is not None, "找不到 web_search 技能定义"
+    return schema
+
+
+def test_web_search的输出schema必须声明ok(web_search_schema):
+    规则 = 输出schema字段(web_search_schema)
     assert 规则, "web_search.yaml 连 output_schema 都没写 —— 探针路径错了"
     assert "ok" in 规则, (
         "web_search 的 output_schema 里没有 ok —— "
@@ -173,14 +179,15 @@ def test_web_search的输出schema必须声明ok():
         "光看 results 永远分不出「搜到 1 条」和「全军覆没」")
 
 
-def test_web_search的输出schema必须声明被过滤条数():
+def test_web_search的输出schema必须声明被过滤条数(web_search_schema):
     """`ccf_only` 过滤掉的条数必须报出来，否则「10 条只剩 2 条」会被读成「只搜到 2 篇」。"""
-    规则 = 输出schema字段(SKILLS / "web_search.yaml")
+    规则 = 输出schema字段(web_search_schema)
     assert "ccf_filtered_out" in 规则
 
 
-def test_输出侧探针函数本身不是恒真():
+def test_输出侧探针函数本身不是恒真(web_search_schema):
     """负控：`输出schema字段` 取错了键也会「安静地」返回空集。"""
-    y = SKILLS / "web_search.yaml"
-    assert 输出schema字段(y), "取 input_schema 的键应返回空"
-    assert 输出类字段(SKILLS / "web_search.py"), "应能取到 Output dataclass 字段"
+    implementation = get_skill_file_path("web_search")
+    assert implementation is not None, "找不到 web_search 实现"
+    assert 输出schema字段(web_search_schema), "应能取到 output_schema 字段"
+    assert 输出类字段(implementation), "应能取到 Output dataclass 字段"
