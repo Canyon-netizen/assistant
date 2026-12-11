@@ -256,31 +256,21 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
      abstract_source, authors) = _parse_pdf(pdf_path)
     pid = paper_id or hashlib.sha256((title + text[:2000]).encode()).hexdigest()[:16]
     fingerprint = _file_fingerprint(pdf_path)
-    meta = {"index_hash": fingerprint,
-            "title_source": title_source,
-            "abstract_source": abstract_source,
-            "authors": authors}
+    stored = conn.execute("SELECT meta_json FROM papers WHERE id=?", (pid,)).fetchone()
+    try:
+        meta = json.loads(stored[0]) if stored and stored[0] else {}
+    except (TypeError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    for key in ("index_state", "indexed_at", "embedded", "embed_model",
+                "vector_lost_at", "vector_lost_n", "vector_lost_how"):
+        meta.pop(key, None)
+    meta.update(index_hash=fingerprint, title_source=title_source, abstract_source=abstract_source)
+    if authors:
+        meta["authors"] = authors
 
-    # ⚠⚠⚠ 2026-10-07 实测 + 修：**必须数在下一行 INSERT OR REPLACE 之前。**
-    #
-    #   schema 里 `chunks.paper_id REFERENCES papers(id) ON DELETE CASCADE`
-    #   ⇒ `INSERT OR REPLACE INTO papers` 会**先删旧行再插新行**，
-    #   那一下就已经把这篇的全部 chunks 连带向量清空了。
-    #   （我第一版把计数放在 `:297` 那行 `DELETE FROM chunks` 之前，
-    #     实测 `掉的向量` 恒为 0 —— 账已经在更早的地方被抹掉了。）
-    #
-    #   而 `embeddings.chunk_id REFERENCES chunks(id) ON DELETE CASCADE`
-    #   ⇒ 向量随之消失；`vecs is None`（后端没起 / `--no-embed`）时**不补回**。
-    #
-    #   实测（临时库 + 生产同款 `db.connect()`，实测 `PRAGMA foreign_keys=1`）：
-    #       重切前 chunks=3 embeddings=3 → 重切后 chunks=5 embeddings=0
-    #   真实库代价：一轮带 `--no-embed` 的抓取让「更新 35 篇」那批
-    #   向量**净减 2329 条**，而日志只有一行「降级为纯全文索引」。
-    #
-    #   ⚠ **不能改成「embedding 不可用就别重切」** —— 那会留着指向
-    #   **上一个版本文件**的正文块，检索命中的是已不存在的内容
-    #   （`:270-274` 的注释正是为此）。该删的还是要删；
-    #   要做的是**把丢了多少说破**，并留下可统计的痕迹。
+    # 切块前记住这篇原有的向量数量，用于报告重新索引时的降级。
     掉的向量 = 0
     try:
         掉的向量 = int(conn.execute(
@@ -289,20 +279,13 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
     except sqlite3.Error:
         掉的向量 = 0
 
-    # ⚠⚠ external content 形状下，`INSERT OR REPLACE INTO papers` 会因
-    # `PRAGMA foreign_keys = ON` 先级联删掉该 pid 的 `chunks`；若等到后面才调
-    # `fts_delete_paper(conn, pid)`，它查 `chunks` 会得到空集，留下 `chunks_fts` 幽灵行。
-    # 因此必须在 `papers` 写操作（可能触发级联删除）之前先清 FTS 索引。
-    fts_delete_paper(conn, pid)
-
-    # papers 表**一直有** abstract 列，但这里的 INSERT 从来没带上过 ——
-    # arXiv 之外的论文摘要恒为空。正文段落冒充摘要的必须标出来
-    # （沿用 paper_summarizer 的来源标记：section / body_para / none）。
-    # authors 同样：抽到了就一直没落地，消费端读的一直是空（见 _author_list）。
+    # 更新解析出的字段，保留已维护的年份、刊会、来源以及作者关联。
     conn.execute(
-        "INSERT OR REPLACE INTO papers "
+        "INSERT INTO papers "
         "(id, title, abstract, pdf_path, source, meta_json) "
-        "VALUES (?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(id) DO UPDATE SET title=excluded.title, "
+        "abstract=excluded.abstract, pdf_path=excluded.pdf_path",
         (pid, title, abstract, pdf_path, "manual", "{}"))
     # 标题/摘要进检索的第三条腿（`papers_fts`）。原来只有全量重建写那张表，
     # 于是**新导入的论文标题/摘要一个字都进不了索引** —— 与「重建后新的
@@ -459,7 +442,8 @@ def rebuild(db_path: Optional[str] = None, papers_dir: str = "workspace/papers")
         conn.execute("BEGIN IMMEDIATE")
         if fts_is_external(conn):
             # 外部内容 FTS 必须在删除正文前清空倒排索引。
-            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('delete-all')")
+            fts_tbl = "chunks_fts"
+            conn.execute("INSERT INTO %s(%s) VALUES('delete-all')" % (fts_tbl, fts_tbl))
         else:
             conn.execute("DELETE FROM chunks_fts")
         conn.execute("DELETE FROM embeddings")

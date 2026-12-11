@@ -95,6 +95,12 @@ def test_rebuild_on_external_fts_clears_ghosts_and_rebuilds(tmp_path, monkeypatc
     with closing(connect(str(db_path))) as conn:
         _assert_external(conn)
         paper_id = conn.execute("SELECT id FROM papers").fetchone()[0]
+        conn.execute(
+            "UPDATE papers SET year=2020, venue='Fixture venue', "
+            "meta_json=json_set(meta_json, '$.catalog_tag', 'kept') WHERE id=?", (paper_id,),
+        )
+        author = conn.execute("INSERT INTO authors(name) VALUES ('Fixture author')").lastrowid
+        conn.execute("INSERT INTO paper_authors(paper_id, author_id) VALUES (?,?)", (paper_id, author))
         ghost_id = paper_schema.insert_chunk(conn, paper_id, 100, ghost_token)
         fts_insert_chunk(conn, ghost_id, ghost_token, paper_id)
         conn.commit()
@@ -113,6 +119,12 @@ def test_rebuild_on_external_fts_clears_ghosts_and_rebuilds(tmp_path, monkeypatc
         assert fts_indexed_ids(conn) == chunk_ids
         assert _match_count(conn, ghost_token) == 0
         assert _match_count(conn, OLD_TOKEN) >= 1
+        assert conn.execute(
+            "SELECT year, venue, json_extract(meta_json, '$.catalog_tag') FROM papers WHERE id=?", (paper_id,),
+        ).fetchone() == (2020, "Fixture venue", "kept")
+        assert conn.execute(
+            "SELECT author_id FROM paper_authors WHERE paper_id=?", (paper_id,),
+        ).fetchone() == (author,)
         assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] > 0
         conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
 
