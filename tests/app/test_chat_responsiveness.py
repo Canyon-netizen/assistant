@@ -32,7 +32,9 @@ def model_service():
             self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
             def send(text):
                 self.wfile.write(('data: '+json.dumps({'choices':[{'delta':{'content':text}}]})+'\n\n').encode());self.wfile.flush()
-            send('已产生片段');state.entered.set();self.connection.settimeout(.05)
+            state.entered.set()
+            send('已产生片段')
+            self.connection.settimeout(.05)
             while not state.release.is_set():
                 try:
                     if self.connection.recv(1)==b'':state.disconnected.set();return
