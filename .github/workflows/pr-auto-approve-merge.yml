@@ -5,11 +5,8 @@ name: PR Auto Approve & Merge
 # - `auto-merge` 仅用于重触发工作流，绝不能绕过 `ai-approved` 门槛。
 on:
   workflow_run:
-    workflows: ["PR Gate"]
+    workflows: ["PR Gate", "PR Auto Merge Signal"]
     types: [completed]
-  pull_request_target:
-    branches: [main]
-    types: [ready_for_review, labeled]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -28,8 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
-      || (github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.head.repo.fork == false && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action == 'ready_for_review' || (github.event.action == 'labeled' && (github.event.label.name == 'ai-approved' || github.event.label.name == 'auto-merge'))))
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository != null && github.event.workflow_run.head_repository.fork == false && github.event.workflow_run.head_repository.full_name == github.repository)
     permissions:
       actions: write
       checks: read
@@ -47,12 +43,9 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
           WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event }}
           WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          PR_EVENT_ACTION: ${{ github.event.action }}
-          PR_EVENT_NUMBER: ${{ github.event.pull_request.number }}
-          PR_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_EVENT_LABEL_NAME: ${{ github.event.label.name }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           TARGET_BASE_BRANCH: main

@@ -75,6 +75,7 @@ def test_new_workflows_have_no_untrusted_inline_expressions():
         "codeql.yml",
         "security.yml",
         "pr-auto-approve-merge.yml",
+        "pr-auto-merge-signal.yml",
         "auto-issue-on-failure.yml",
     ):
         doc = _load(name)

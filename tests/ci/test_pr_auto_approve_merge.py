@@ -15,7 +15,7 @@ SHA5 = "16f8071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5e5"
 REPO = "Canyon-netizen/assistant"
 
 
-def pr(*, number=11, sha=SHA, labels=None, changed_files=1, include_changed_files=True):
+def pr(*, number=11, sha=SHA, labels=None, changed_files=1, include_changed_files=True, head_ref="feat/demo"):
     label_list = [{"name": "ai-approved"}] if labels is None else [{"name": name} for name in labels]
     obj = dict(
         number=number,
@@ -26,7 +26,7 @@ def pr(*, number=11, sha=SHA, labels=None, changed_files=1, include_changed_file
         node_id=f"PR_{number}",
         labels=label_list,
         base={"ref": "main", "repo": {"full_name": REPO}},
-        head={"sha": sha, "repo": {"full_name": REPO, "fork": False}},
+        head={"ref": head_ref, "sha": sha, "repo": {"full_name": REPO, "fork": False}},
     )
     if include_changed_files:
         obj["changed_files"] = changed_files
@@ -135,10 +135,10 @@ def test_workflow_contract():
     text = (ROOT / ".github/workflows/pr-auto-approve-merge.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
     triggers = doc.get("on", doc.get(True))
-    assert triggers["workflow_run"] == {"workflows": ["PR Gate"], "types": ["completed"]}
-    assert triggers["pull_request_target"] == {
-        "branches": ["main"],
-        "types": ["ready_for_review", "labeled"],
+    assert "pull_request_target" not in triggers
+    assert triggers["workflow_run"] == {
+        "workflows": ["PR Gate", "PR Auto Merge Signal"],
+        "types": ["completed"],
     }
     assert triggers["workflow_dispatch"]["inputs"]["pr_number"] == {"required": False, "type": "string"}
     assert doc["permissions"] == {}
@@ -149,15 +149,14 @@ def test_workflow_contract():
     assert list(doc["jobs"]) == ["auto-approve-and-merge"]
     job = doc["jobs"]["auto-approve-and-merge"]
     cond = job["if"]
+    assert "pull_request_target" not in cond
     for snippet in (
-        "pull_request_target",
-        "ready_for_review",
-        "labeled",
-        "ai-approved",
-        "auto-merge",
-        "draft == false",
-        "head.repo.fork == false",
-        "head.repo.full_name == github.repository",
+        "github.event_name == 'workflow_dispatch'",
+        "github.event.workflow_run.event == 'pull_request'",
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.head_repository != null",
+        "github.event.workflow_run.head_repository.fork == false",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
     ):
         assert snippet in cond, f"job if 条件缺少 {snippet}"
     assert job["permissions"] == dict(
@@ -168,14 +167,60 @@ def test_workflow_contract():
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     assert "${{" not in run["run"]
     assert run["env"]["TARGET_BASE_BRANCH"] == "main"
-    for env_key in ("PR_EVENT_ACTION", "PR_EVENT_NUMBER", "PR_EVENT_HEAD_SHA", "PR_EVENT_LABEL_NAME"):
-        assert env_key in run["env"]
+    assert run["env"]["WORKFLOW_RUN_NAME"] == "${{ github.event.workflow_run.name }}"
+    for obsolete in ("PR_EVENT_ACTION", "PR_EVENT_NUMBER", "PR_EVENT_HEAD_SHA", "PR_EVENT_LABEL_NAME"):
+        assert obsolete not in run["env"]
+    assert not any(k.startswith(("PR_EVENT_", "PULL_REQUEST_")) for k in run["env"])
     script = (ROOT / "scripts/ci_pr_auto_approve_merge.py").read_text(encoding="utf-8")
     assert "ai-approved" in text and "auto-merge" in text
     assert "绝不能绕过" in text and "绝不能绕过" in script
-    for forbidden in ("delete-branch", "git/refs/heads"):
-        assert forbidden not in text + script
+    assert "pull_request_target" not in script
+    assert "delete-branch" not in text + script
+    assert "/git/refs/heads/" in script
     assert "import subprocess" not in script and "urlopen" not in script
+
+
+def test_signal_workflow_contract():
+    yaml = pytest.importorskip("yaml")
+    text = (ROOT / ".github/workflows/pr-auto-merge-signal.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    assert doc["name"] == "PR Auto Merge Signal"
+    triggers = doc.get("on", doc.get(True))
+    assert list(triggers) == ["pull_request"]
+    assert triggers["pull_request"] == {
+        "branches": ["main"],
+        "types": ["ready_for_review", "labeled"],
+    }
+    assert doc["permissions"] == {}
+    assert doc["concurrency"]["cancel-in-progress"] is False
+    assert "actions/checkout" not in text
+    jobs = doc["jobs"]
+    assert len(jobs) == 1
+    job = next(iter(jobs.values()))
+    assert "permissions" not in job
+    assert isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] <= 10
+    cond = job["if"]
+    for snippet in (
+        "github.event.pull_request.state == 'open'",
+        "github.event.pull_request.draft == false",
+        "github.event.pull_request.head.repo.fork == false",
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        "github.event.action == 'ready_for_review'",
+        "github.event.action == 'labeled'",
+        "github.event.label.name == 'ai-approved'",
+        "github.event.label.name == 'auto-merge'",
+    ):
+        assert snippet in cond, f"signal job if 条件缺少 {snippet}"
+    steps = job["steps"]
+    assert len(steps) == 1
+    step = steps[0]
+    assert "uses" not in step
+    assert "${{" not in step["run"]
+    env = step.get("env") or {}
+    assert env["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
+    assert env["PR_ACTION"] == "${{ github.event.action }}"
+    assert env["PR_LABEL"] == "${{ github.event.label.name }}"
+    assert env["PR_HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
 
 
 @pytest.mark.parametrize("sha,ok", [(SHA, True), ("a" * 40, True), ("A" * 64, False), ("a" * 41, False), ("a" * 63, False), (SHA + "\n", False)])
@@ -388,13 +433,16 @@ def test_find_high_risk_paths_renames_and_incomplete_listing():
 def test_workflow_run_backfills_pr_detail_for_changed_files_and_guards_sha(monkeypatch):
     from unittest.mock import Mock
     close_hook = Mock(return_value=("no_linked_issues", "无同仓关联 Issue"))
+    delete_hook = Mock(return_value=("deleted", "已删除同仓源分支: feat/demo"))
     release_hook = Mock(return_value=("skipped", "版本未递增"))
     monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "delete_merged_pr_branch", delete_hook)
     monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
 
     env = dict(
         GITHUB_REPOSITORY=REPO,
         GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_NAME="PR Gate",
         WORKFLOW_RUN_EVENT="pull_request",
         WORKFLOW_RUN_CONCLUSION="success",
         WORKFLOW_RUN_ID="47273324205",
@@ -437,8 +485,10 @@ def test_workflow_run_backfills_pr_detail_for_changed_files_and_guards_sha(monke
 def test_catchup_sweep_merges_queued_ready_prs_and_skips_ineligible(monkeypatch):
     from unittest.mock import Mock
     close_hook = Mock(return_value=("no_linked_issues", "无同仓关联 Issue"))
+    delete_hook = Mock(return_value=("deleted", "已删除同仓源分支: feat/demo"))
     release_hook = Mock(return_value=("skipped", "版本未递增"))
     monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "delete_merged_pr_branch", delete_hook)
     monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
 
     # PR #11 为本次触发目标；#22/#26 为被并发顶掉遗留的就绪 PR（列表无 changed_files）；
@@ -486,6 +536,7 @@ def test_catchup_sweep_merges_queued_ready_prs_and_skips_ineligible(monkeypatch)
     env = dict(
         GITHUB_REPOSITORY=REPO,
         GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_NAME="PR Gate",
         WORKFLOW_RUN_EVENT="pull_request",
         WORKFLOW_RUN_CONCLUSION="success",
         WORKFLOW_RUN_ID="47273324205",
@@ -504,6 +555,7 @@ def test_catchup_sweep_merges_queued_ready_prs_and_skips_ineligible(monkeypatch)
         ("POST", f"/repos/{REPO}/issues/25/labels", {"labels": ["needs-human"]}),
     ]
     assert close_hook.call_count == 3
+    assert delete_hook.call_count == 3
     assert release_hook.call_count == 3
 
 
@@ -516,6 +568,7 @@ def test_high_risk_blocks_and_labels_needs_human_idempotently(capsys):
     env = dict(
         GITHUB_REPOSITORY=REPO,
         GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_NAME="PR Gate",
         WORKFLOW_RUN_EVENT="pull_request",
         WORKFLOW_RUN_CONCLUSION="success",
         WORKFLOW_RUN_ID="47273324205",
@@ -553,43 +606,21 @@ def test_merge(mode, outcome):
 
 
 @pytest.mark.parametrize(
-    "event,extra_env,needs_get_pr",
+    "event,extra_env,needs_get_pr,expect_jobs_fetch",
     [
-        ("workflow_run", {}, False),
-        ("workflow_dispatch", {"INPUT_PR_NUMBER": "11"}, True),
-        ("workflow_dispatch", {"INPUT_PR_NUMBER": ""}, False),
-        (
-            "pull_request_target",
-            {"PR_EVENT_ACTION": "ready_for_review", "PR_EVENT_NUMBER": "11", "PR_EVENT_HEAD_SHA": SHA},
-            True,
-        ),
-        (
-            "pull_request_target",
-            {
-                "PR_EVENT_ACTION": "labeled",
-                "PR_EVENT_LABEL_NAME": "ai-approved",
-                "PR_EVENT_NUMBER": "11",
-                "PR_EVENT_HEAD_SHA": SHA,
-            },
-            True,
-        ),
-        (
-            "pull_request_target",
-            {
-                "PR_EVENT_ACTION": "labeled",
-                "PR_EVENT_LABEL_NAME": "auto-merge",
-                "PR_EVENT_NUMBER": "11",
-                "PR_EVENT_HEAD_SHA": SHA,
-            },
-            True,
-        ),
+        ("workflow_run", {"WORKFLOW_RUN_NAME": "PR Gate"}, False, True),
+        ("workflow_run", {"WORKFLOW_RUN_NAME": "PR Auto Merge Signal"}, False, False),
+        ("workflow_dispatch", {"INPUT_PR_NUMBER": "11"}, True, False),
+        ("workflow_dispatch", {"INPUT_PR_NUMBER": ""}, False, False),
     ],
 )
-def test_entrypoint(event, extra_env, needs_get_pr, monkeypatch):
+def test_entrypoint(event, extra_env, needs_get_pr, expect_jobs_fetch, monkeypatch):
     from unittest.mock import Mock
     close_hook = Mock(return_value=("already_closed", "关联 Issue 已关闭: [34]"))
+    delete_hook = Mock(return_value=("deleted", "已删除同仓源分支: feat/demo"))
     hook = Mock(return_value=("skipped", "版本未递增"))
     monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "delete_merged_pr_branch", delete_hook)
     monkeypatch.setattr(m, "maybe_trigger_release_for_main", hook)
     env = dict(
         GITHUB_REPOSITORY=REPO,
@@ -603,53 +634,104 @@ def test_entrypoint(event, extra_env, needs_get_pr, monkeypatch):
     responses = ([(200, pr(), {})] if needs_get_pr else []) + [(200, {}, {}), (200, {"merged": True}, {})]
     client = FakeClient(responses)
     assert m.run_from_env(env, client) == 0
+    jobs_calls = [c for c in client.calls if "/actions/runs/" in c[1] and "/jobs" in c[1]]
+    assert bool(jobs_calls) is expect_jobs_fetch
     merge_calls = [c for c in client.calls if c[0] == "PUT" and c[1].endswith("/merge")]
     assert len(merge_calls) == 1
     assert merge_calls[0][2] == {"sha": SHA, "merge_method": "squash"}
     close_hook.assert_called_once_with(client, REPO, 11, base_branch="main")
+    delete_hook.assert_called_once_with(client, REPO, 11, base_branch="main")
     hook.assert_called_once_with(client, REPO, base_branch="main")
 
 
-def test_pull_request_target_filtering_and_guards():
-    # 无关标签事件直接忽略，不发任何 API 请求
-    unrelated_client = FakeClient()
+@pytest.mark.parametrize("bad_name", ["", "   ", "CI", "CodeQL", "PR Gate 2", "pr gate", "Untrusted Workflow"])
+def test_workflow_run_name_whitelist_fail_closed(bad_name, capsys):
+    client = FakeClient()
     env = dict(
         GITHUB_REPOSITORY=REPO,
-        GITHUB_EVENT_NAME="pull_request_target",
-        PR_EVENT_ACTION="labeled",
-        PR_EVENT_LABEL_NAME="enhancement",
-        PR_EVENT_NUMBER="11",
-        PR_EVENT_HEAD_SHA=SHA,
+        GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_NAME=bad_name,
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
     )
-    assert m.run_from_env(env, unrelated_client) == 0
-    assert unrelated_client.calls == []
+    assert m.run_from_env(env, client) == 1
+    assert client.calls == []
+    assert "白名单" in capsys.readouterr().out
 
-    # 存在进行中必检时，pull_request_target 必须拒绝合并且安全退出 0
-    pending_checks = checks() + [dict(id=99, name=m.REQUIRED_PR_GATE_CHECKS[0], status="in_progress")]
-    pending_client = FakeClient([(200, pr(), {})], check_runs=pending_checks)
-    ready_env = dict(
+
+def test_workflow_run_missing_name_and_removed_pull_request_target_fail_closed():
+    # 缺少 WORKFLOW_RUN_NAME 必须 fail-closed
+    missing_env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
+    )
+    client_missing = FakeClient()
+    assert m.run_from_env(missing_env, client_missing) == 1
+    assert client_missing.calls == []
+
+    # pull_request_target 已废弃移除，传入必须 fail-closed
+    prt_env = dict(
         GITHUB_REPOSITORY=REPO,
         GITHUB_EVENT_NAME="pull_request_target",
         PR_EVENT_ACTION="ready_for_review",
         PR_EVENT_NUMBER="11",
         PR_EVENT_HEAD_SHA=SHA,
     )
-    assert m.run_from_env(ready_env, pending_client) == 0
+    client_prt = FakeClient()
+    assert m.run_from_env(prt_env, client_prt) == 1
+    assert client_prt.calls == []
+
+
+def test_signal_workflow_run_differential_verification_and_guards(monkeypatch):
+    from unittest.mock import Mock
+    close_hook = Mock(return_value=("no_linked_issues", "无同仓关联 Issue"))
+    delete_hook = Mock(return_value=("deleted", "已删除同仓源分支: feat/demo"))
+    release_hook = Mock(return_value=("skipped", "版本未递增"))
+    monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "delete_merged_pr_branch", delete_hook)
+    monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
+
+    pending_checks = checks() + [dict(id=99, name=m.REQUIRED_PR_GATE_CHECKS[0], status="in_progress")]
+
+    # 1) 来自 PR Gate 时：读取 run jobs 且允许同 SHA 上存在其它 pending rerun（require_no_pending=False）
+    gate_env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_NAME="PR Gate",
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
+    )
+    gate_client = FakeClient([(200, {}, {}), (200, {"merged": True}, {})], check_runs=pending_checks)
+    assert m.run_from_env(gate_env, gate_client) == 0
+    assert any("/actions/runs/47273324205/jobs" in c[1] for c in gate_client.calls)
+    assert any(c[0] == "PUT" and c[1].endswith("/pulls/11/merge") for c in gate_client.calls)
+
+    # 2) 来自 PR Auto Merge Signal 时：绝不拉信号 run jobs 且 require_no_pending=True，存在 pending 必检必须阻断
+    signal_env = dict(gate_env, WORKFLOW_RUN_NAME="PR Auto Merge Signal")
+    pending_client = FakeClient(check_runs=pending_checks)
+    assert m.run_from_env(signal_env, pending_client) == 0
+    assert not any("/jobs" in c[1] for c in pending_client.calls)
     assert not any(c[0] in {"POST", "PUT"} for c in pending_client.calls)
 
-    # 存在未解决 review thread 或 CHANGES_REQUESTED 审查时必须跳过
-    unresolved_client = FakeClient(
-        [(200, pr(), {})],
-        gql_responses=[_gql_review_threads([{"isResolved": False}])],
-    )
-    assert m.run_from_env(ready_env, unresolved_client) == 0
+    # 3) 来自 PR Auto Merge Signal 且存在未解决 review thread 或 CHANGES_REQUESTED 时必须跳过
+    unresolved_client = FakeClient(gql_responses=[_gql_review_threads([{"isResolved": False}])])
+    assert m.run_from_env(signal_env, unresolved_client) == 0
+    assert not any("/jobs" in c[1] for c in unresolved_client.calls)
     assert not any(c[0] in {"POST", "PUT"} for c in unresolved_client.calls)
 
     cr_review_client = FakeClient(
-        [(200, pr(), {})],
         reviews=[{"id": 5, "user": {"login": "maintainer"}, "state": "CHANGES_REQUESTED"}],
     )
-    assert m.run_from_env(ready_env, cr_review_client) == 0
+    assert m.run_from_env(signal_env, cr_review_client) == 0
+    assert not any("/jobs" in c[1] for c in cr_review_client.calls)
     assert not any(c[0] in {"POST", "PUT"} for c in cr_review_client.calls)
 
 
@@ -682,8 +764,10 @@ def test_race_merged_during_graphql_and_dispatch_ineligible():
 def test_release_hook_outcomes(monkeypatch, outcome):
     from unittest.mock import Mock
     close_hook = Mock(return_value=('no_linked_issues', '无同仓关联 Issue'))
+    delete_hook = Mock(return_value=('deleted', '已删除同仓源分支: feat/demo'))
     hook = Mock(return_value=('skipped', '版本未递增'))
     monkeypatch.setattr(m, 'close_linked_issues_for_merged_pr', close_hook)
+    monkeypatch.setattr(m, 'delete_merged_pr_branch', delete_hook)
     monkeypatch.setattr(m, 'maybe_trigger_release_for_main', hook)
     monkeypatch.setattr(m, 'squash_merge_or_arm_auto_merge', Mock(return_value=outcome))
     if outcome == 'skipped':
@@ -692,6 +776,7 @@ def test_release_hook_outcomes(monkeypatch, outcome):
     assert m.run_from_env(dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME='workflow_dispatch'), client) == 0
     expected_calls = int(outcome in {'merged', 'already_merged'})
     assert close_hook.call_count == expected_calls
+    assert delete_hook.call_count == expected_calls
     assert hook.call_count == expected_calls
 
 
@@ -770,19 +855,154 @@ def test_close_linked_issues_guards_and_partial_failure():
 
 def test_post_merge_close_error_does_not_block_release(monkeypatch):
     from unittest.mock import Mock
+    delete_hook = Mock(return_value=("deleted", "已删除同仓源分支: feat/demo"))
     hook = Mock(return_value=("triggered", "已触发发布"))
     monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", Mock(side_effect=m.GitHubApiError("HTTP 502")))
+    monkeypatch.setattr(m, "delete_merged_pr_branch", delete_hook)
     monkeypatch.setattr(m, "maybe_trigger_release_for_main", hook)
     client = FakeClient([(200, {}, {}), (200, {"merged": True}, {})])
     assert m.run_from_env(dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME="workflow_dispatch"), client) == 0
+    delete_hook.assert_called_once_with(client, REPO, 11, base_branch="main")
     hook.assert_called_once_with(client, REPO, base_branch="main")
+
+
+def test_delete_merged_pr_branch_preserves_slashes_and_is_idempotent():
+    merged_pr = pr(number=304, head_ref="codex/foo-bar")
+    merged_pr["merged"] = True
+    merged_pr["state"] = "closed"
+    matching_ref = {"ref": "refs/heads/codex/foo-bar", "object": {"sha": SHA}}
+
+    # 1) SHA 一致时正常删除包含 `/` 的同仓特性分支（保留 `/` 路径分隔符）
+    client = FakeClient([(200, merged_pr, {}), (200, matching_ref, {}), (204, None, {})])
+    status, detail = m.delete_merged_pr_branch(client, REPO, 304)
+    assert status == "deleted" and "codex/foo-bar" in detail
+    assert client.calls == [
+        ("GET", f"/repos/{REPO}/pulls/304", None),
+        ("GET", f"/repos/{REPO}/git/ref/heads/codex/foo-bar", None),
+        ("DELETE", f"/repos/{REPO}/git/refs/heads/codex/foo-bar", None),
+    ]
+
+    # 2) DELETE 返回 HTTP 404 与 422 均按幂等已删除处理
+    for code in (404, 422):
+        idem_client = FakeClient([
+            (200, merged_pr, {}),
+            (200, matching_ref, {}),
+            (code, {"message": "Reference does not exist"}, {}),
+        ])
+        status, detail = m.delete_merged_pr_branch(idem_client, REPO, 304)
+        assert status == "already_deleted" and str(code) in detail
+
+    # 3) GET /git/ref 返回 404 时直接视为 already_deleted 且不发 DELETE
+    ref_404_client = FakeClient([(200, merged_pr, {}), (404, {"message": "Not Found"}, {})])
+    status, detail = m.delete_merged_pr_branch(ref_404_client, REPO, 304)
+    assert status == "already_deleted" and "404" in detail
+    assert not any(c[0] == "DELETE" for c in ref_404_client.calls)
+
+    # 4) GET /git/ref 返回前缀匹配 list 或 ref 不匹配 dict 时视为 already_deleted 且不发 DELETE
+    for non_exact_ref in (
+        [{"ref": "refs/heads/codex/foo-bar-next", "object": {"sha": SHA}}],
+        {"ref": "refs/heads/codex/foo-bar-next", "object": {"sha": SHA}},
+    ):
+        prefix_client = FakeClient([(200, merged_pr, {}), (200, non_exact_ref, {})])
+        status, _ = m.delete_merged_pr_branch(prefix_client, REPO, 304)
+        assert status == "already_deleted"
+        assert not any(c[0] == "DELETE" for c in prefix_client.calls)
+
+    # 5) 远端分支 SHA 漂移或 object 缺失时跳过拒绝误删，绝不发 DELETE
+    for drifted_ref in (
+        {"ref": "refs/heads/codex/foo-bar", "object": {"sha": SHA2}},
+        {"ref": "refs/heads/codex/foo-bar", "object": None},
+    ):
+        drifted_client = FakeClient([(200, merged_pr, {}), (200, drifted_ref, {})])
+        status, detail = m.delete_merged_pr_branch(drifted_client, REPO, 304)
+        assert status == "skipped" and "SHA" in detail
+        assert not any(c[0] == "DELETE" for c in drifted_client.calls)
+
+
+@pytest.mark.parametrize(
+    "case,mutate",
+    [
+        ("protected_main", lambda p: p["head"].__setitem__("ref", "main")),
+        ("protected_master", lambda p: p["head"].__setitem__("ref", "master")),
+        ("protected_dev", lambda p: p["head"].__setitem__("ref", "dev")),
+        ("fork_flag", lambda p: p["head"]["repo"].__setitem__("fork", True)),
+        ("other_head_repo", lambda p: p["head"]["repo"].__setitem__("full_name", "other/assistant")),
+        ("missing_head_repo", lambda p: p["head"].__setitem__("repo", None)),
+        ("other_base_ref", lambda p: p["base"].__setitem__("ref", "dev")),
+        ("other_base_repo", lambda p: p["base"]["repo"].__setitem__("full_name", "other/assistant")),
+        ("unmerged", lambda p: p.__setitem__("merged", False)),
+        ("merged_missing", lambda p: p.pop("merged", None)),
+        ("dotdot_ref", lambda p: p["head"].__setitem__("ref", "feat/../main")),
+        ("leading_slash", lambda p: p["head"].__setitem__("ref", "/feat/x")),
+        ("trailing_slash", lambda p: p["head"].__setitem__("ref", "feat/x/")),
+        ("double_slash", lambda p: p["head"].__setitem__("ref", "feat//x")),
+        ("dot_segment", lambda p: p["head"].__setitem__("ref", "feat/./x")),
+        ("empty_ref", lambda p: p["head"].__setitem__("ref", "")),
+        ("invalid_chars", lambda p: p["head"].__setitem__("ref", "feat bad?ref")),
+        ("invalid_head_sha", lambda p: p["head"].__setitem__("sha", "not-a-sha")),
+        ("missing_head_sha", lambda p: p["head"].pop("sha", None)),
+    ],
+)
+def test_delete_merged_pr_branch_skips_protected_fork_unmerged_or_invalid(case, mutate):
+    merged_pr = pr(number=309, head_ref="ci/automation-issue-309")
+    merged_pr["merged"] = True
+    merged_pr["state"] = "closed"
+    mutate(merged_pr)
+
+    client = FakeClient([(200, merged_pr, {})])
+    status, _ = m.delete_merged_pr_branch(client, REPO, 309)
+    assert status == "skipped", f"case={case} 应跳过删除"
+    assert not any("/git/ref" in c[1] or c[0] == "DELETE" for c in client.calls)
+
+
+def test_post_merge_branch_delete_500_warns_without_blocking_release(monkeypatch, capsys):
+    from unittest.mock import Mock
+    close_hook = Mock(return_value=("no_linked_issues", "无同仓关联 Issue"))
+    release_hook = Mock(return_value=("triggered", "已触发发布"))
+    monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
+
+    merged_pr = pr(number=309, head_ref="ci/automation-issue-309")
+    merged_pr["merged"] = True
+    merged_pr["state"] = "closed"
+    matching_ref = {"ref": "refs/heads/ci/automation-issue-309", "object": {"sha": SHA}}
+
+    # 1) DELETE 返回 HTTP 500 时记录警告但不阻断 release_hook
+    client = FakeClient([
+        (200, merged_pr, {}),
+        (200, matching_ref, {}),
+        (500, {"message": "Internal Server Error"}, {}),
+    ])
+    m._run_post_merge_hooks(client, REPO, 309, base_branch="main")
+    out = capsys.readouterr().out
+    assert "清理已合并源分支失败（不阻断发布检查）" in out
+    assert "HTTP 500" in out
+    close_hook.assert_called_once_with(client, REPO, 309, base_branch="main")
+    release_hook.assert_called_once_with(client, REPO, base_branch="main")
+
+    # 2) GET /git/ref 返回 HTTP 502 时同样记录警告且不阻断 release_hook
+    close_hook.reset_mock()
+    release_hook.reset_mock()
+    ref_err_client = FakeClient([
+        (200, merged_pr, {}),
+        (502, {"message": "Bad Gateway"}, {}),
+    ])
+    m._run_post_merge_hooks(ref_err_client, REPO, 309, base_branch="main")
+    out2 = capsys.readouterr().out
+    assert "清理已合并源分支失败（不阻断发布检查）" in out2
+    assert "HTTP 502" in out2
+    assert not any(c[0] == "DELETE" for c in ref_err_client.calls)
+    close_hook.assert_called_once_with(ref_err_client, REPO, 309, base_branch="main")
+    release_hook.assert_called_once_with(ref_err_client, REPO, base_branch="main")
 
 
 def test_workflow_run_already_auto_merged_fallback(monkeypatch):
     from unittest.mock import Mock
     close_hook = Mock(return_value=("closed", "已补录关闭关联 Issue: [34]"))
+    delete_hook = Mock(return_value=("deleted", "已删除同仓源分支: feat/demo"))
     release_hook = Mock(return_value=("skipped", "版本未递增"))
     monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "delete_merged_pr_branch", delete_hook)
     monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
 
     merged_pr = deepcopy(pr())
@@ -804,9 +1024,11 @@ def test_workflow_run_already_auto_merged_fallback(monkeypatch):
     client = FakeClient(open_pulls=[], commit_pulls=[unmerged, fork_merged, dev_merged, merged_pr])
     env = dict(
         GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_NAME="PR Gate",
         WORKFLOW_RUN_EVENT="pull_request", WORKFLOW_RUN_CONCLUSION="success",
         WORKFLOW_RUN_ID="47273324205", WORKFLOW_RUN_HEAD_SHA=SHA,
     )
     assert m.run_from_env(env, client) == 0
     close_hook.assert_called_once_with(client, REPO, 29, base_branch="main")
+    delete_hook.assert_called_once_with(client, REPO, 29, base_branch="main")
     release_hook.assert_called_once_with(client, REPO, base_branch="main")
