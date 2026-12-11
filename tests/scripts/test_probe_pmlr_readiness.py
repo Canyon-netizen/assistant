@@ -27,6 +27,7 @@
 """
 from __future__ import annotations
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -155,15 +156,22 @@ def test_x6_prefix不带通配符必须抛(tmp_path):
         check_candidates(db_path=tmp_path / "x.db", prefix="pmlr:")
 
 
-def test_x6_默认prefix能匹配到真库的pmlr():
-    """默认参数在**真库**上必须真的查到东西（口径不许悄悄退回等值）。"""
-    import inspect
-    sig = inspect.signature(check_candidates)
-    assert "%" in sig.parameters["prefix"].default, \
-        "默认 prefix %r 缺通配符" % sig.parameters["prefix"].default
-    r = check_candidates()
-    assert r["total"] and r["total"] > 100, \
-        "默认 prefix 在真库上只查到 %r 篇 ⇒ 口径退化了" % r.get("total")
+def test_x6_默认prefix只匹配pmlr并按块数筛选候选(tmp_path):
+    db = tmp_path / "papers.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE papers (id TEXT PRIMARY KEY, meta_json TEXT);"
+        "CREATE TABLE chunks (paper_id TEXT);"
+        "INSERT INTO papers VALUES ('pmlr:short', '{}'), ('pmlr:indexed', '{}'),"
+        " ('arxiv:short', '{}');"
+        "INSERT INTO chunks VALUES ('pmlr:short'), ('pmlr:indexed'), ('pmlr:indexed');"
+    )
+    conn.close()
+
+    result = check_candidates(db_path=db)
+    assert result["ok"] is True, result
+    assert result["total"] == 2, result
+    assert result["candidates"] == 1, result
 
 # ── x7：本地取源闸（2026-10-13 加）────────────────────────────────
 #
@@ -179,7 +187,6 @@ from scripts.probes.probe_pmlr_readiness import check_local as _check_local  # n
 
 def _lib_local(tmp_path, pid="pmlr:aaa26a",
                url="https://proceedings.mlr.press/v306/aaa26a.html"):
-    import sqlite3
     db = tmp_path / "papers.db"
     c = sqlite3.connect(str(db))
     c.executescript("CREATE TABLE papers (id TEXT PRIMARY KEY, url TEXT, "

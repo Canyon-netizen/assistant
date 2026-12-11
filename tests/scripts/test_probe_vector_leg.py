@@ -92,20 +92,22 @@ def test_V3_维度必须被报出来(tiny_db):
 
 # ─────────── 边界 ───────────
 
-def test_V4_没给端点必须拒绝():
+def test_V4_没给端点必须拒绝(tiny_db):
     """⚠ 降级态的召回**不是**语料的真实表现，报出来会误导人。"""
-    r = subprocess.run([sys.executable, "-B", str(SCRIPT)],
+    r = subprocess.run([sys.executable, "-B", str(SCRIPT), "--db", tiny_db],
                        capture_output=True, text=True, cwd=str(ROOT),
                        env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
     assert r.returncode == 2, r.stdout + r.stderr
     assert "端点" in (r.stdout + r.stderr), r.stdout + r.stderr
 
 
-def test_V5_库不存在必须报错():
+def test_V5_库不存在必须报错(tmp_path):
     r = subprocess.run([sys.executable, "-B", str(SCRIPT),
-                        "--db", "/definitely/not/here.db"],
+                        "--db", str(tmp_path / "missing.db"),
+                        "--url", "http://127.0.0.1:1"],
                        capture_output=True, text=True, cwd=str(ROOT))
     assert r.returncode == 3, r.stdout + r.stderr
+    assert "找不到库" in r.stderr, r.stderr
 
 
 def test_V6_文档写明块与论文不是一回事():

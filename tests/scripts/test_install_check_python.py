@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -41,7 +42,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "scripts" / "papers" / "install_arxiv_pull.py"
-VENV_PY = ROOT / ".venv" / "bin" / "python"
 
 
 @pytest.fixture()
@@ -65,7 +65,7 @@ def test_C1_依赖齐全时必须报出fitz(m):
     缺陷版本下，`import fitz` 产生的弃用警告占了 `lines[0]`，
     `mods` 落到 `lines[2]` 而无人读取 ⇒ **这里必然失败**。
     """
-    out = _txt(m._check_python(str(VENV_PY)))
+    out = _txt(m._check_python(sys.executable))
     assert "fitz(PyMuPDF)" in out, out
     assert "缺 fitz" not in out, out
 
@@ -73,7 +73,7 @@ def test_C1_依赖齐全时必须报出fitz(m):
 def test_C2_版本号那一栏必须是真版本号(m):
     """⚠ 版本号里混进任何解释器的 stdout 噪声都是错的
     （本例是 PyMuPDF 那行 Deprecation warning）。"""
-    out = m._check_python(str(VENV_PY))
+    out = m._check_python(sys.executable)
     head = out[0]
     assert head.startswith("解释器 "), head
     assert "（Python " in head and head.rstrip().endswith("）"), head
@@ -110,7 +110,8 @@ def no_fitz_python(tmp_path):
         "raise ImportError('blocked on purpose')\n", encoding="utf-8")
     fake = tmp_path / "nofitz_python"
     fake.write_text(
-        "#!/bin/sh\nPYTHONPATH='%s' exec '%s' \"$@\"\n" % (blk, VENV_PY),
+        "#!/bin/sh\nPYTHONPATH=%s exec %s \"$@\"\n"
+        % (shlex.quote(str(blk)), shlex.quote(sys.executable)),
         encoding="utf-8")
     fake.chmod(0o755)
     return fake
@@ -153,7 +154,7 @@ def test_C4_stdout上的噪声不许顶掉解析(m, tmp_path):
     fake.write_text(
         "#!/bin/sh\n"
         "echo 'warning: some dependency is deprecated; use the new one'\n"
-        "exec '%s' \"$@\"\n" % VENV_PY, encoding="utf-8")
+        "exec %s \"$@\"\n" % shlex.quote(sys.executable), encoding="utf-8")
     fake.chmod(0o755)
 
     lines = m._check_python(str(fake))
@@ -179,8 +180,8 @@ def test_C5_解析不出标记时报错而不是报正常(m, tmp_path):
     fake = tmp_path / "unmarked_python"
     fake.write_text(
         "#!/bin/sh\n"
-        "exec '%s' -c \"import sys; print(sys.version.split()[0]); print('sqlite3')\"\n"
-        % VENV_PY, encoding="utf-8")
+        "exec %s -c \"import sys; print(sys.version.split()[0]); print('sqlite3')\"\n"
+        % shlex.quote(sys.executable), encoding="utf-8")
     fake.chmod(0o755)
 
     out = _txt(m._check_python(str(fake)))
