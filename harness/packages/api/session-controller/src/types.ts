@@ -436,6 +436,8 @@ export interface SessionAssistantStreamAttempt {
   readonly step: number
   /** Dense position expected for the next live chunk frame. */
   readonly nextIndex: number
+  /** Time of the active provider reconnect, when still waiting for output. */
+  readonly reconnectingSince?: number
   /** Compact detached stream accumulated at this opening revision. */
   readonly stream: readonly JsonValue[]
 }

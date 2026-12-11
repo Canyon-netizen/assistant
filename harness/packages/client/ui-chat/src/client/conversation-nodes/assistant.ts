@@ -3,7 +3,7 @@ import type {
   AssistantBlock, AssistantMessageNode, ConversationLocation, ConversationMatch,
   ConversationNodeContext, ConversationNodeDefinition,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { AssistantLiveChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { AssistantChatData } from '../contract/chat-nodes.ts'
@@ -85,10 +85,11 @@ function resetForRetry(state: AssistantState): AssistantState {
 
 function updateChunk(
   state: AssistantState,
-  chunk: StreamChunk,
+  chunk: AssistantLiveChunk,
   seq: number,
   time: number,
 ): AssistantState {
+  if (chunk.type === 'provider-reconnecting') return state
   if (chunk.type === 'tool-call-delta') {
     const previous = state.blocks[chunk.index]
     if (previous?.kind === 'tool-call' && previous.callId !== ''

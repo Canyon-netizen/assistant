@@ -152,6 +152,7 @@ function streamReasoning(
         return
       case 'usage':
         return
+      case 'provider-reconnecting':
       case 'text-delta':
       case 'tool-call-delta':
       case 'finish':

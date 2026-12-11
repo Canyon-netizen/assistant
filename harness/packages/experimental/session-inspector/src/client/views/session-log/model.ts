@@ -167,6 +167,7 @@ export class SessionLogModel implements ObservableSnapshot<readonly InspectorRow
     if (entry.type === 'transient') {
       const event = entry.event
       const { attemptId, turn, step, chunk } = entry.event.data
+      if (chunk.type === 'provider-reconnecting') return
       const parent = `attempt:${attemptId}`
       let attempt = this.attempts.get(parent)
       if (attempt === undefined) {

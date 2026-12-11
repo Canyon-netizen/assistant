@@ -12,6 +12,7 @@ interface RunningStatusProps {
   readonly paused: boolean
   /** Keep the slot without showing or announcing the status: the Session stopped before its Turn closed. */
   readonly holding?: boolean
+  readonly reconnecting: boolean
   readonly t: ChatViewSlotProps['t']
 }
 
@@ -21,7 +22,7 @@ interface RunningStatusProps {
  * @returns the blue running indicator; mount while the Session is running, or holding its slot hidden until the
  * Turn's actions row replaces it.
  */
-export const RunningStatus = memo(function RunningStatus({ startTime, paused, holding = false, t }: RunningStatusProps) {
+export const RunningStatus = memo(function RunningStatus({ startTime, paused, holding = false, reconnecting, t }: RunningStatusProps) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (startTime === undefined || paused || holding) return
@@ -29,13 +30,14 @@ export const RunningStatus = memo(function RunningStatus({ startTime, paused, ho
     const timer = setInterval(() => { setNow(Date.now()) }, LIVE_RUN_CLOCK_INTERVAL_MS)
     return () => { clearInterval(timer) }
   }, [startTime, paused, holding])
-  const label = startTime === undefined ? t('chat.deepDiving') : t('chat.deepDivingFor', {
+  const status = t(reconnecting ? 'chat.modelReconnecting' : 'chat.deepDiving')
+  const label = startTime === undefined ? status : t(reconnecting ? 'chat.modelReconnectingFor' : 'chat.deepDivingFor', {
     duration: formatRunDuration(Math.max(1000, now - startTime), t).map(part => part.text).join(''),
   })
   return (
     <div className={css.running} data-chat-running data-holding={holding ? '' : undefined} aria-hidden={holding || undefined}>
       {holding ? null : (
-        <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{t('chat.deepDiving')}</span>
+        <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{status}</span>
       )}
       <span className={css.runningDivider} aria-hidden="true" />
       <span className={css.runningContent}>

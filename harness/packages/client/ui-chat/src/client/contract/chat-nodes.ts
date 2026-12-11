@@ -109,6 +109,7 @@ export interface TurnTailChatData {
 
 /** Turn-level process disclosure projected before the finalized answer. */
 export interface TurnProcessChatData {
+  readonly reconnecting?: true
   readonly turn: number
   readonly controlAnchorSeq: number
   readonly processStartSeq: number

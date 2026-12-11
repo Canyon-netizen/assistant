@@ -4,6 +4,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   AssistantStreamAccumulator,
   BlockAssembler,
+  type AssistantLiveChunk,
   type LlmAttemptId,
   type AssistantStreamRecord,
   type ContentBlock,
@@ -61,13 +62,22 @@ export class AssistantStreamAttempt {
   push(chunk: StreamChunk): void {
     const timed = this.accumulator.push({ time: Date.now(), chunk })
     this.assembler.push(timed.chunk)
+    this.emitChunk(timed.time, timed.chunk)
+  }
+
+  /** Publish a provider's in-flight reconnect without altering the durable stream. */
+  reconnecting(): void {
+    if (!this.terminal) this.emitChunk(Date.now(), { type: 'provider-reconnecting' })
+  }
+
+  private emitChunk(time: number, chunk: AssistantLiveChunk): void {
     this.emit({
       type: 'chunk',
       attemptId: this.attemptId,
       revision: this.nextRevision(),
       index: this.index++,
-      time: timed.time,
-      chunk: timed.chunk,
+      time,
+      chunk,
     })
   }
 

@@ -13,17 +13,34 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(5_000) })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 function statusHarness(startTime?: number) {
-  const view = render(<RunningStatus startTime={startTime} paused={false} t={t} />)
+  const view = render(<RunningStatus startTime={startTime} paused={false} reconnecting={false} t={t} />)
   return {
     ...view,
     content: () => view.container.querySelector('[data-chat-running] > :last-child'),
-    set: (nextStartTime?: number, paused = false) => {
-      view.rerender(<RunningStatus startTime={nextStartTime} paused={paused} t={t} />)
+    set: (nextStartTime?: number, paused = false, reconnecting = false) => {
+      view.rerender(<RunningStatus startTime={nextStartTime} paused={paused} reconnecting={reconnecting} t={t} />)
     },
   }
 }
 
 describe('RunningStatus', () => {
+  it('announces the model reconnect and recovery while keeping the clock running', () => {
+    const view = statusHarness(1_000)
+    const status = view.getByRole('status')
+    view.set(1_000, false, true)
+    expect(view.getByRole('status')).toBe(status)
+    expect(status.textContent).toBe('正在重新连接模型')
+    expect(view.content()?.textContent).toBe('正在重新连接模型，用时 4秒 ···')
+
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(status.textContent).toBe('正在重新连接模型')
+    expect(view.content()?.textContent).toBe('正在重新连接模型，用时 6秒 ···')
+
+    view.set(1_000)
+    expect(status.textContent).toBe('正在处理')
+    expect(view.content()?.textContent).toBe('正在处理，用时 6秒 ···')
+  })
+
   it('waits for an open Turn start before allocating its clock', () => {
     const view = statusHarness()
     expect(view.content()?.textContent).toBe('正在处理')

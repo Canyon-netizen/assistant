@@ -403,6 +403,7 @@ export function foldEvent(
       return { ...newState(event.data.turn, event.data.step), startSeq: event.seq, startTime: event.time }
 
     case 'assistant/live-chunk': {
+      if (event.data.chunk.type === 'provider-reconnecting') return state
       const next = state ?? newState(event.data.turn, event.data.step)
       const chunk = event.data.chunk
       if (chunk.type === 'usage') {

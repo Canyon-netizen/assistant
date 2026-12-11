@@ -38,7 +38,11 @@ const deltas: SessionTransientEventEntry[] = ['', toolBlock.arguments].map((argu
 
 function stream() {
   const accumulator = new AssistantStreamAccumulator()
-  for (const { event } of deltas) accumulator.push({ time: event.time, chunk: event.data.chunk })
+  for (const { event } of deltas) {
+    const chunk = event.data.chunk
+    if (chunk.type !== 'tool-call-delta') throw new Error('expected a tool-call delta')
+    accumulator.push({ time: event.time, chunk })
+  }
   return [...accumulator.snapshot()]
 }
 

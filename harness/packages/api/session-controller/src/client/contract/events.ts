@@ -1,6 +1,6 @@
 /** Observable contiguous Session event window consumed by domain assemblers. */
 import { notifySubscribers, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { LlmAttemptId, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { AssistantLiveChunk, LlmAttemptId } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 
 /** Client-only live chunk presentation; `seq` orders the transient row between durable Session seqs. */
@@ -12,7 +12,7 @@ export interface AssistantLiveChunkEvent {
     readonly attemptId: LlmAttemptId
     readonly turn: number
     readonly step: number
-    readonly chunk: StreamChunk
+    readonly chunk: AssistantLiveChunk
   }
 }
 

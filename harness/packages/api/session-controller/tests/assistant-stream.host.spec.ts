@@ -5,6 +5,26 @@ import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { SessionAssistantStreamAccumulator } from '../src/assistant-stream.ts'
 
 describe('SessionAssistantStreamAccumulator', () => {
+  it('restores an in-flight provider reconnect and clears it after output resumes', () => {
+    const accumulator = new SessionAssistantStreamAccumulator()
+    const attemptId = brandString<LlmAttemptId>('reconnecting')
+    accumulator.accept({ type: 'start', attemptId, revision: 1, turn: 1, step: 1 }, -1)
+    accumulator.accept({
+      type: 'chunk', attemptId, revision: 2, index: 0, time: 20,
+      chunk: { type: 'provider-reconnecting' },
+    }, -1)
+    expect(accumulator.snapshot().activeAttempt).toMatchObject({ nextIndex: 1, reconnectingSince: 20, stream: [] })
+
+    accumulator.accept({
+      type: 'chunk', attemptId, revision: 3, index: 1, time: 22,
+      chunk: { type: 'reasoning-delta', index: 0, text: 'resumed' },
+    }, -1)
+    expect(accumulator.snapshot().activeAttempt?.reconnectingSince).toBeUndefined()
+    expect(accumulator.snapshot().activeAttempt).toMatchObject({
+      nextIndex: 2, stream: [{ type: 'reasoning-chunks', texts: ['resumed'] }],
+    })
+  })
+
   it('replaces stale lifecycles, rejects frame gaps, and caches each baseline', () => {
     const accumulator = new SessionAssistantStreamAccumulator()
     const empty = accumulator.snapshot()

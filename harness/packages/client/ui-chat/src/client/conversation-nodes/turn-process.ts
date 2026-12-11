@@ -11,7 +11,7 @@ import {
   isSubagentDelegationTool, sameTurnProcessSpec, type TurnProcessSpec,
 } from '../contract/turn-process.ts'
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from './common.ts'
-import { toAssistantBlocks } from './event-projection.ts'
+import { isTokenDelta, toAssistantBlocks } from './event-projection.ts'
 
 declare module '../contract/chat-nodes.ts' {
   interface ChatNodeDataMap {
@@ -32,6 +32,7 @@ interface TurnProcessState {
   readonly assistantStartByStep: ReadonlyMap<number, number>
   readonly messageCountByStep: ReadonlyMap<number, number>
   readonly otherStartSeq?: number
+  readonly reconnecting?: true | undefined
   readonly controlAnchorSeq?: number
   readonly messageCount: number
   readonly toolCallCount: number
@@ -60,7 +61,10 @@ function visibleChunk(chunk: StreamChunk): boolean {
 }
 
 function visibleAssistantEvent(event: ConversationEvent): boolean {
-  if (event.type === 'assistant/live-chunk') return visibleChunk(event.data.chunk)
+  if (event.type === 'assistant/live-chunk') {
+    const chunk = event.data.chunk
+    return chunk.type !== 'provider-reconnecting' && visibleChunk(chunk)
+  }
   if (event.type === 'assistant/attempt') return false
   return event.type === 'assistant/message'
     && event.surfaceOp === 'append'
@@ -182,6 +186,7 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
       answerAnchorSeq: null,
       answerStep: null,
       inlineReasoning: false,
+      ...state.reconnecting === undefined ? {} : { reconnecting: state.reconnecting },
       ...counts,
     }
   }
@@ -203,12 +208,22 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
     answerAnchorSeq: answer.finalNode.seq,
     answerStep: answer.step,
     inlineReasoning,
+    ...state.reconnecting === undefined ? {} : { reconnecting: state.reconnecting },
     ...counts,
   }
 }
 
 function updateProcessState(state: TurnProcessState, event: ConversationEvent): TurnProcessState {
   let current = state
+  if (event.type === 'assistant/live-chunk') {
+    const chunk = event.data.chunk
+    if (chunk.type === 'provider-reconnecting') {
+      return state.reconnecting ? state : { ...state, reconnecting: true }
+    }
+    if (state.reconnecting && isTokenDelta(chunk)) current = { ...state, reconnecting: undefined }
+  } else if (state.reconnecting) {
+    current = { ...state, reconnecting: undefined }
+  }
   if (event.type === 'assistant/message'
     && event.surfaceOp === 'append'
     && hasAssistantReplyContent(toAssistantBlocks(event.data.message.content))) {
@@ -255,6 +270,7 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
     if (turn === undefined) return null
     if (event.type === 'assistant/live-chunk'
       || event.type === 'assistant/message'
+      || event.type === 'assistant/attempt'
       || event.type === 'tool/call'
       || event.type === 'tool/result'
       || event.type === 'llm/retry'
@@ -300,6 +316,7 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       && current.data.messageCount === state.messageCount
       && current.data.toolCallCount === state.toolCallCount
       && current.data.subagentCount === state.subagentCount
+      && current.data.reconnecting === state.reconnecting
       && turn.status !== 'closed'
       && latestStep?.status !== 'closed') return previous
     const spec = processSpec(state, turn)
@@ -328,6 +345,7 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       && current.data.messageCount === state.messageCount
       && current.data.toolCallCount === state.toolCallCount
       && current.data.subagentCount === state.subagentCount
+      && current.data.reconnecting === state.reconnecting
       && turn.status !== 'closed'
       && turn.steps.at(-1)?.status !== 'closed'
       && current.location === (context.start?.location ?? context.matches[0]?.location)) return current
@@ -353,6 +371,7 @@ export function registerTurnProcess(ctx: Context): void {
       'turn/start': match,
       'assistant/live-chunk': match,
       'assistant/message': match,
+      'assistant/attempt': match,
       'tool/call': match,
       'tool/result': match,
       'llm/retry': match,
