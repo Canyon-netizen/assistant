@@ -254,6 +254,7 @@ def chat_env(tmp_path_factory):
 
     mp = pytest.MonkeyPatch()
     mp.setenv("ASSISTANT_DATA_DIR", str(data_dir))
+    mp.setenv("PAPERS_DB", str(db_copy))
     try:
         from fastapi.testclient import TestClient
 

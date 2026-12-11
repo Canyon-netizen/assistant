@@ -99,9 +99,9 @@ def current_db_path() -> str:
     """
     env = os.environ.get("PAPERS_DB")
     if env:
-        return str(Path(env).expanduser())
+        return str(Path(env).expanduser().absolute())
     from core.paths import data_path
-    return str(data_path("papers.db"))
+    return str(data_path("papers.db").absolute())
 
 
 def same_db(a: str, b: str) -> bool:

@@ -143,14 +143,7 @@ def refdb(tmp_path, monkeypatch):
         conn.execute("INSERT INTO chunks_fts VALUES (?,?,?)", (text, cid, pid))
     conn.commit()
     conn.close()
-    # ⚠⚠ 必须用 `ASSISTANT_DATA_DIR`，**不是 `PAPERS_DB`**。
-    #   `retrieve_sources_detailed` 走的是 `chat._papers_db_path()`
-    #   = `data_root() / "papers.db"`，而 `core.paths.data_root()` 读的是
-    #   `ASSISTANT_DATA_DIR`；`PAPERS_DB` 只有 `library.db_path()` 认。
-    #   搞错的症状极具误导性：chat 侧照样连上了**真库**，
-    #   于是「问参考文献」在真库上本来就是通的，测试会**假绿**；
-    #   而这里假红的原因是查的论文 id `p1` 在真库里不存在。
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPERS_DB", str(db))
     return db
 
 

@@ -54,6 +54,9 @@ from app.backend import chat as C  # noqa: E402
 import indexer.search as S  # noqa: E402
 
 
+pytestmark = pytest.mark.usefixtures("paper_database_for_retrieval")
+
+
 def _hit(pid: str, score: float, seq: int = 0) -> dict:
     """造一条检索器命中的块（只带 `retrieve_sources_detailed` 真正读的键）。"""
     return {
@@ -229,19 +232,15 @@ def test_候选数无条件下发_调用方不必写分支(monkeypatch):
 
 # ── 4. 真库交叉验证（不断言具体数字，只断言恒等式）───────────────
 
-def test_真库上恒等式成立(monkeypatch, tmp_path):
+def test_真库上恒等式成立(monkeypatch):
     """真库只验恒等式 `merged == candidate_chunks - candidate_papers`。
 
     不断言具体数字：库会随用户导入而变，钉死数字的判据必然有一天假红。
     """
-    import os
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(ROOT / "memory_store"))
     real_db = ROOT / "memory_store" / "papers.db"
     if not real_db.exists():
         pytest.skip("真库不存在")
-
-    # 把 monkeypatch 过的 PaperRetriever 撤掉，走真的
-    monkeypatch.undo()
+    monkeypatch.setenv("PAPERS_DB", str(real_db))
     for q in ("强化学习", "大语言模型", "attention mechanism", "知识图谱"):
         _srcs, st = C.retrieve_sources_detailed(q, top_k=C.RAG_TOP_K)
         if "candidate_chunks" not in st:

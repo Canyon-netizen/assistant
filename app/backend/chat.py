@@ -1212,10 +1212,10 @@ RAG_MAX_FETCH = 64
 # ────────────────────────── 论文库检索（G-016） ──────────────────────────
 
 
-from core.paths import data_root
+from core.pull_state import current_db_path
 
 def _papers_db_path() -> Path:
-    return data_root() / "papers.db"
+    return Path(current_db_path())
 
 
 # 降级横幅里最多列几个小节名。实测 764 篇有全文的论文里，
