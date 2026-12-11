@@ -56,6 +56,9 @@ if str(ROOT) not in sys.path:
 from app.backend import chat as C  # noqa: E402
 import indexer.search as S  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("paper_database_for_retrieval")
+
+
 OVERVIEW_QS = ["这篇讲了什么", "摘要", "总结一下", "这篇的贡献是什么",
                "介绍一下这篇", "本文的核心思想", "概括一下本文", "abstract",
                "what is this paper about", "summarize this paper"]

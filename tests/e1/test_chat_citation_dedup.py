@@ -49,6 +49,9 @@ def _hit(pid: str, score: float, sec: str = "1 Intro", text: str = "正文"):
             "dropped_refs": 0}
 
 
+pytestmark = pytest.mark.usefixtures("paper_database_for_retrieval")
+
+
 class _FakeRetriever:
     """只替换 `indexer.search.PaperRetriever`，其余走真代码路径。"""
 
@@ -255,23 +258,15 @@ def test_调大top_k时倍数才起作用(monkeypatch):
 # 这条跑真库（只读），用实测里退化最严重的那个查询。
 
 @pytest.mark.real_library
-def test_真库_大模型幻觉问题不再只给1篇():
+def test_真库_大模型幻觉问题不再只给1篇(monkeypatch):
     db = ROOT / "memory_store/papers.db"
     if not db.exists():
         pytest.skip("真库不在，跳过（不拿假库冒充真库）")
-    import os
 
     from app.backend import chat
 
-    old = os.environ.get("ASSISTANT_DATA_DIR")
-    os.environ["ASSISTANT_DATA_DIR"] = str(ROOT / "memory_store")
-    try:
-        src, st = chat.retrieve_sources_detailed("大模型幻觉问题", 4)
-    finally:
-        if old is None:
-            os.environ.pop("ASSISTANT_DATA_DIR", None)
-        else:
-            os.environ["ASSISTANT_DATA_DIR"] = old
+    monkeypatch.setenv("PAPERS_DB", str(db))
+    src, st = chat.retrieve_sources_detailed("大模型幻觉问题", 4)
     ids = [s["paper_id"] for s in src]
     assert st["state"] == "ok", st
     assert len(set(ids)) == len(ids), f"仍有重复：{ids}"

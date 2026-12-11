@@ -18,7 +18,8 @@ from typing import Any, Dict, Optional
 
 from core.config import Config
 from core.contracts import LLMLike, MemoryLike, RegistryLike, RetrieverLike
-from core.paths import data_path, ensure_data_root
+from core.paths import ensure_data_root
+from core.pull_state import current_db_path
 import logging
 logger = logging.getLogger(__name__)
 
@@ -118,20 +119,7 @@ class AppContext:
         return self
 
     def _init_retriever(self) -> None:
-        # 2026-10-01 修：原来用 `self.root / config["papers_db"]`，
-        # 而 self.root 是**只读资源根**。开发态 = 项目根，两者碰巧都落在
-        # <项目根>/memory_store/papers.db，所以从未暴露。
-        #
-        # 打包后 resource_root() 指向 .app 包内 —— 那里**没有也不该有**
-        # 论文库（用户在 .app 里放东西，重装就没了）。于是：
-        #   /search 端点   → retriever 恒为 None，papers_available 恒 false
-        #   聊天检索       → data_root()/papers.db（Application Support）
-        # 两条路读**两个不同的库**，各自静默失效。
-        #
-        # 用户可写的数据一律走 data_path() —— 这就是 core/paths.py
-        # 区分「只读资源 / 可写数据」的用意，config 里的相对路径
-        # 只在开发态当默认值。
-        db_path = data_path("papers.db")
+        db_path = Path(current_db_path())
         if not db_path.exists():
             self.retriever = None
             return

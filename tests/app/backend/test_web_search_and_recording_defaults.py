@@ -45,8 +45,11 @@ def test_both_llm_settings_definitions_default_enable_web_search_and_recording()
         assert getattr(defaults, key) is True
 
 
-def test_resolve_web_search_defaults_true_and_respects_explicit_false(monkeypatch):
+def test_resolve_web_search_defaults_true_and_respects_explicit_false(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.json"
+    monkeypatch.setattr(cfg, "CONFIG_PATH", config_path)
     monkeypatch.setattr(cfg, "config", cfg.default_config())
+    monkeypatch.setattr(cfg, "_loaded_llm_keys", cfg.loaded_llm_keys())
     assert chat.resolve_web_search(None) is True
     assert chat.resolve_web_search(False) is False
 
@@ -57,6 +60,7 @@ def test_resolve_web_search_defaults_true_and_respects_explicit_false(monkeypatc
                       headers={"Origin": "http://127.0.0.1:7860"})
     assert resp.status_code == 200
     assert resp.json()["value"] is False
+    assert json.loads(config_path.read_text())["llm"]["web_search_include_blogs"] is False
 
 
 def test_stream_records_external_sources_and_file_records_when_enabled(tmp_path, monkeypatch):

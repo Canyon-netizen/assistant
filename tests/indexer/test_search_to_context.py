@@ -26,9 +26,10 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
+import struct
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -127,9 +128,7 @@ def test_chat_calls_retrieve_sources_then_feeds_context(monkeypatch, small_db):
 
     seen: Dict[str, Any] = {}
 
-    def _fake_generate(msgs, temperature=None, max_messages=20,
-                       context_text="", system_prompt=None, thinking=None, provenance=None,
-                       paper_reasoning_budget_tokens=None):
+    def _fake_generate(_messages, *, context_text, paper_reasoning_budget_tokens=None, **_options):
         seen["context_text"] = context_text
         seen["paper_reasoning_budget_tokens"] = paper_reasoning_budget_tokens
         return ("回答", None, "")
@@ -200,11 +199,11 @@ def test_send_message_also_retrieves(monkeypatch, small_db):
 
     monkeypatch.setattr(chat_mod, "_papers_db_path", lambda: small_db)
     seen: Dict[str, Any] = {}
-    monkeypatch.setattr(
-        chat_mod, "generate_reply_full",
-        lambda msgs, temperature=None, max_messages=20, context_text="",
-        system_prompt=None, thinking=None, provenance=None:
-        (seen.__setitem__("context_text", context_text), ("回答", None, ""))[1])
+    def _fake_generate(_messages, *, context_text, **_options):
+        seen["context_text"] = context_text
+        return ("回答", None, "")
+
+    monkeypatch.setattr(chat_mod, "generate_reply_full", _fake_generate)
     monkeypatch.setattr(chat_mod, "get_store", lambda: _FakeStore())
 
     out = chat_mod.send_message("s2", "扩散模型可控生成")
@@ -273,7 +272,7 @@ def test_chat_does_not_go_through_appcontext_retriever(monkeypatch, small_db):
     但走的是自己的直连路径，**完全不经过 AppContext.retriever**。
 
     证据：`retrieve_sources()` 自己 `from indexer.search import PaperRetriever`
-    并用 `data_root()/papers.db` 构造；`/search` 端点（server.py:634）才用
+    并用当前论文库路径构造；`/search` 端点（server.py:634）才用
     `ctx.retriever`。
 
     后果有两面：
@@ -294,47 +293,76 @@ def test_chat_does_not_go_through_appcontext_retriever(monkeypatch, small_db):
         "AppContext.retriever=None 时聊天检索不了 —— 说明聊天其实依赖它"
 
 
-def test_chat_and_search_resolve_db_path_differently(monkeypatch, tmp_path):
-    """🐛 BUG：聊天和 /search 找的**不是同一个库**。
+def test_chat_and_search_use_default_database_without_override(monkeypatch, tmp_path):
+    from app.backend import chat, library
+    from core.app import AppContext
 
-      - 聊天   `chat._papers_db_path()` = `core.paths.data_root()/papers.db`
-               （frozen → `~/Library/Application Support/ResearchAssistant/papers.db`）
-      - /search `AppContext._init_retriever()` = `<core.app._PROJECT_ROOT>/memory_store/papers.db`
-               （frozen → .app 包内，而包内**没有**这个文件）
-
-    开发态两者碰巧都落在 `memory_store/papers.db`，所以测不出来。
-    一旦 frozen（打包版 App），`/search` 的 `papers_available` 恒为 false，
-    而聊天读的是另一个空目录 —— 两条路各自静默。
-
-    这个用例用 `ASSISTANT_DATA_DIR` 覆盖把两条路径劈开，证明规则确实不同。
-    """
-    import core.app as core_app
-    from core import paths as core_paths
-
-    override = tmp_path / "frozen_sim"
+    override = tmp_path / "runtime"
     override.mkdir()
-    monkeypatch.setenv(core_paths.DATA_DIR_ENV, str(override))
+    database = _make_db(override / "papers.db", [])
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(override))
+    monkeypatch.delenv("PAPERS_DB", raising=False)
 
-    # 1) 聊天这条路
-    from app.backend import chat as chat_mod
-    assert chat_mod._papers_db_path() == override / "papers.db", \
-        "聊天路径解析规则变了"
-
-    # 2) /search 这条路：仍然拼 <root>/<config.papers_db>
-    ctx = core_app.AppContext(root=tmp_path)
+    assert chat._papers_db_path() == library.db_path() == database
+    ctx = AppContext(root=tmp_path)
     ctx._init_retriever()
-    # tmp_path 下没有 memory_store/papers.db -> retriever 必须为 None
-    assert ctx.retriever is None, "AppContext 竟然找到了库"
-    # 而同样条件下聊天那条路的库也是同一个不存在的文件 —— 两条路都空
-    assert not chat_mod._papers_db_path().exists()
+    assert ctx.retriever is not None
+    assert Path(ctx.retriever.db_path) == database
 
-    # 3) 证明 /search 这条路**无视** ASSISTANT_DATA_DIR：它认的是
-    #    <root>/memory_store，而 root 来自 core/app.py 的模块常量。
-    assert str(ctx.root) == str(tmp_path)
-    assert "memory_store" in core_app.AppContext(root=tmp_path).config.get(
-        "papers_db", "memory_store/papers.db")
-    # chat.py 里根本没有 papers_db 这个配置项 —— 两边连配置名都不一样
-    assert not hasattr(chat_mod, "PAPERS_DB_CONFIG")
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_chat_and_library_use_the_same_explicit_paper_database(monkeypatch, tmp_path, relative):
+    from fastapi.testclient import TestClient
+
+    from app.backend import chat
+    from app.backend.server import create_app
+    from db import connect
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    chosen = tmp_path / "chosen.db"
+    paper_id = "2611.12345v1"
+
+    for database, title, label in (
+        (data_dir / "papers.db", "Default notes", "默认库"),
+        (chosen, "Selected notes", "选中库"),
+    ):
+        text = f"Quartz evidence from {title}."
+        with closing(connect(str(database))) as conn, conn:
+            conn.execute("INSERT INTO papers (id,title,abstract,meta_json) VALUES (?,?,?,?)",
+                         (paper_id, title, text, json.dumps({"title_zh": label})))
+            chunk_id = conn.execute(
+                "INSERT INTO chunks (paper_id,seq,text,section) VALUES (?,?,?,?)",
+                (paper_id, 0, text, "Abstract"),
+            ).lastrowid
+            conn.execute("INSERT INTO chunks_fts (rowid,text,chunk_id,paper_id) VALUES (?,?,?,?)",
+                         (chunk_id, text, chunk_id, paper_id))
+
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(data_dir))
+    if relative:
+        monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PAPERS_DB", chosen.name if relative else str(chosen))
+    with TestClient(create_app()) as client:
+        papers = client.get("/api/papers").json()["papers"]
+        assert [(paper["id"], paper["title"]) for paper in papers] == [(paper_id, "Selected notes")]
+        search = client.get("/search", params={"q": "quartz"}).json()
+        assert search["papers_state"] == "ok", search
+        assert {paper["title"] for paper in search["papers"]} == {"Selected notes"}
+        sources, status = chat.retrieve_sources_detailed("quartz", paper_id=paper_id)
+        assert status["state"] == chat.RETR_OK
+        assert {source["title"] for source in sources} == {"选中库"}
+        assert all("Selected notes" in source["snippet"] for source in sources)
+
+    missing = tmp_path / "missing.db"
+    monkeypatch.setenv("PAPERS_DB", missing.name if relative else str(missing))
+    with TestClient(create_app()) as client:
+        search = client.get("/search", params={"q": "quartz"}).json()
+        assert search["papers_state"] == "no_db"
+        assert str(missing) in search["papers_error"]
+        sources, status = chat.retrieve_sources_detailed("quartz", paper_id=paper_id)
+        assert sources == [] and status["state"] == chat.RETR_NO_DB
+        assert str(missing) in status["reason"]
+        assert not missing.exists()
 
 
 # ══════════════════════════════════════════════════════════
@@ -501,94 +529,54 @@ def test_no_embeddings_so_retrieve_does_not_call_embed(monkeypatch, small_db):
     assert calls == [], "库里没有向量就不该去问嵌入端点"
 
 
-def test_real_db_vector_leg_is_not_silently_ok(monkeypatch):
-    """真库上向量腿的状态**不许**在覆盖不足时是 `ok`（2026-10-07 新增）。
-
-    这条挂在真库上是**故意的**：它钉的是「真实部署里会不会退化成
-    `rows > 0 ⇒ ok`」—— 那正是 2026-10-07 实测到的缺陷，
-    临时夹具造不出来（真库正在回填，状态一直在动）。
-
-    只断言「状态不是 ok」而不写死具体值：真库覆盖率会随回填进度变，
-    写死 `partial` 会在回填跑完之后自己判红 —— 那又是一次前提腐烂。
-
-    ⚠⚠ 必须用 `_REAL_DB` 而不是 `library.db_path()`：
-      `db_path()` 优先读 `PAPERS_DB` 环境变量，而 pytest **单进程**跑，
-      同文件里别的测试把它设成了临时库 ⇒ 我这条会连到空库上，
-      于是面板报 `none`、检索器报 `partial`，看起来像「两处实现分家」。
-      第一次跑就是这么红的：**装置污染伪装成了产品缺陷**。
-    """
-    from indexer.search import PaperRetriever
+@pytest.mark.parametrize("data_source", ["partial_fixture", "local_library"])
+def test_vector_leg_reports_coverage_without_probing(monkeypatch, tmp_path, data_source):
+    """同库且均未探测后端时，健康检查和论文库面板应报告一致的向量状态。"""
     import app.backend.library as lib
+    from indexer.search import PaperRetriever
 
-    conn = sqlite3.connect(str(_REAL_DB))
-    try:
+    model = lib._configured_embed_model()
+    monkeypatch.setenv("PAPER_EMBED_URL", "http://embedding.fixture.invalid")
+    if data_source == "local_library":
+        db_path = _REAL_DB
+        if not db_path.is_file():
+            pytest.skip("需要 memory_store/papers.db")
+    else:
+        db_path = _make_db(tmp_path / "partial.db", [
+            {"paper_id": "p1", "text": "An indexed passage"},
+            {"paper_id": "p2", "text": "A passage awaiting indexing"},
+        ], with_embeddings=True)
+        with closing(sqlite3.connect(db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO embeddings VALUES (?, ?, ?, ?)",
+                (1, model, struct.pack("3f", 1.0, 0.0, 0.0), 3),
+            )
+
+    monkeypatch.setenv("PAPERS_DB", str(db_path))
+    monkeypatch.setattr(lib, "_probe_embed_backend", lambda: (None, "测试未探测"))
+    assert lib.db_path() == db_path
+    with closing(lib._connect(lib.db_path())) as conn:
         n_chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-        n_emb = conn.execute("SELECT count(*) FROM embeddings").fetchone()[0]
-    finally:
-        conn.close()
-    if n_emb == 0:
-        return                       # 真库还没灌向量，这条不适用
+        n_emb = conn.execute(
+            "SELECT count(*) FROM embeddings WHERE model = ?", (model,)
+        ).fetchone()[0]
+        if data_source == "local_library" and n_emb == 0:
+            pytest.skip("真实语料库尚无当前嵌入模型的向量")
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view')"
+        )}
+        n_papers = conn.execute("SELECT count(*) FROM papers").fetchone()[0]
+        panel = lib._index_legs(conn, tables, n_chunks, n_papers)["vector"]
 
-    st = PaperRetriever(
-        db_path=str(_REAL_DB)).index_status()["vector"]
-    # ⚠⚠ `/health` 那一路**刻意不探后端**（探针最坏 5s+15s，而
-    #   `/health` 是每分钟打一次的进程健康检查）。
-    #   ⇒ 它**必须明说自己没探**，否则它的 `partial` 会被读成
-    #   「向量腿的全部状况」—— 少一个维度而不说，就是把部分结论
-    #   渲染成完整结论。
-    assert st.get("backend_probed") is False, (
-        "/health 那一路必须明说「没探后端」，否则它的 %r 会被读成"
-        "「向量腿的全部状况」—— 实测那只是库里有多少向量：%r"
-        % (st["state"], st))
-    assert st["state"] != "ok" or n_emb >= n_chunks * 0.99, (
-        "/health 在没探后端的前提下仍报 ok ⇒ 库里 %d/%d 条向量时"
-        "语义腿只覆盖 %.1f%%，而 `_vector_search` 只返回有向量的块"
-        % (n_emb, n_chunks, 100.0 * n_emb / max(n_chunks, 1)))
-
-    # 面板那一路：**把探针 stub 成「没探过」**，于是两侧深度相同。
-    # ⚠⚠ 必须 stub —— 这条判据挂在真库上，就**不许依赖我控制不了的
-    #   网络**。第一次跑没 stub：面板真的去探 `11434`（本机空）⇒
-    #   `unreachable`，而 `/health` 给 `partial` ⇒ 当场红，
-    #   报错读起来像「两处实现分家」，真因是**装置在测网络**。
-    #   症状极具误导性，与本文件上面 `_REAL_DB` 那段写的是同一族。
-    #
-    #   ⇒ 面板比 `/health` 多探一层这件事**不是**这条要守的，
-    #   它由 `tests/app/backend/test_vector_leg.py` 用 mock 守
-    #   （那里能逐个枚举 backend_ok，且不打网络）。
-    #   这里守的是**同一个库、同样深度下两处必须逐字一致**。
-    # 绕开 db_path() 的 env 优先级，
-    # 直接把 PAPERS_DB 指向真库，让两条路读同一个文件。
-    old = os.environ.get("PAPERS_DB")
-    _old_probe = lib._probe_embed_backend
-    lib._probe_embed_backend = lambda: (None, "判据里不探")
-    os.environ["PAPERS_DB"] = str(_REAL_DB)
-    try:
-        c2 = lib._connect(lib.db_path())
-        try:
-            tables = {x[0] for x in c2.execute(
-                "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
-            nc = c2.execute("SELECT count(*) FROM chunks").fetchone()[0]
-            npp = c2.execute("SELECT count(*) FROM papers").fetchone()[0]
-            panel = lib._index_legs(c2, tables, nc, npp)["vector"]
-        finally:
-            c2.close()
-    finally:
-        if old is None:
-            os.environ.pop("PAPERS_DB", None)
-        else:
-            os.environ["PAPERS_DB"] = old
-        lib._probe_embed_backend = _old_probe
-    # 同一个库、同样深度（都没探后端）⇒ 必须逐字一致。
-    # ⚠ 这条守护 2026-10-07 差点被我以「两处深度本来就不同」为由删掉。
-    #   删掉它之后，「修一半比不修更坏」就没人守了 ——
-    #   而那正是这个文件存在的头号理由。
-    assert panel["state"] == st["state"], (
-        "同一个库、同样没探后端，面板说 %r 而 /health 说 %r —— "
-        "「修一半比不修更坏」：用户看到哪一半都像真的"
-        % (panel["state"], st["state"]))
-    assert panel["rows"] == st["rows"], (
-        "两处读的是同一个库，行数却不同：面板 %r / /health %r"
-        % (panel["rows"], st["rows"]))
+    st = PaperRetriever(db_path=str(db_path), embed_model=model).index_status()["vector"]
+    assert st["backend_probed"] is False
+    assert panel["backend_state"] == "unknown"
+    assert st["state"] != "ok" or n_emb >= n_chunks * 0.99, (n_emb, n_chunks, st)
+    assert panel["state"] == st["state"]
+    assert panel["rows"] == st["rows"]
+    if data_source == "partial_fixture":
+        assert st["state"] == "partial"
+        assert st["rows"] == 1
 
 
 # ══════════════════════════════════════════════════════════

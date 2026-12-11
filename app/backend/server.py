@@ -1179,15 +1179,10 @@ def create_app():
             return {"status": "degraded", "error": _safe_client_error(e)}
 
     def _papers_db_hint() -> str:
-        """论文库的真实路径。给「库不存在」的下一步提示用。
-
-        必须和 chat._papers_db_path() 同一个来源（core.paths.data_path），
-        否则这里报出的路径和聊天读的不是同一个文件，
-        用户照着导入完还是会搜不到。
-        """
+        """缺库提示使用检索与论文库共用的路径。"""
         try:
-            from core.paths import data_path
-            return str(data_path("papers.db"))
+            from core.pull_state import current_db_path
+            return current_db_path()
         except Exception:
             return "（路径解析失败）"
 
