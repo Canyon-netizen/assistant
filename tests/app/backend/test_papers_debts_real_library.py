@@ -57,9 +57,6 @@ if str(_ROOT) not in sys.path:
 
 from app.backend import library  # noqa: E402
 
-#: 真库路径由根 conftest 的 session 级 `real_library_db` 夹具给出
-#: （用 `resource_root()`，⛔ 不是 `data_root()`——沙箱会指向假库）。
-
 #: 欠账的四笔账（端点 `debts` 里的键）
 DEBT_KEYS = ("citations_unverified", "body_incomplete", "vector_gap", "space")
 
@@ -91,17 +88,15 @@ def _sqlite_trim(text) -> str:
 
 
 @pytest.fixture(scope="module")
-def real_env(real_library_db: Path):
-    """把 `library` 指到**真库**上。"""
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
-    mp = pytest.MonkeyPatch()
-    mp.setenv("PAPERS_DB", str(real_library_db))
-    # ⚠ 端点自己缓存 300 s ⇒ 清掉，否则可能读到别的库留下的旧载荷
-    library._debt_cache["payloads"].clear()
-    yield real_library_db
-    library._debt_cache["payloads"].clear()
-    mp.undo()
+def real_env(real_library_snapshot: Path):
+    """测量真实语料副本及其所在目录的文件，隔离证据源和产品连接。"""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PAPERS_DB", str(real_library_snapshot))
+        library._reset_debt_cache()
+        try:
+            yield real_library_snapshot
+        finally:
+            library._reset_debt_cache()
 
 
 @pytest.fixture(scope="module")
@@ -113,7 +108,7 @@ def payload(real_env):
 @pytest.fixture(scope="module")
 def recount(real_env):
     """**独立重算**：用产品之外的实现把四个数算一遍。"""
-    con = sqlite3.connect("file:%s?mode=ro" % real_env, uri=True)
+    con = sqlite3.connect(real_env.as_uri() + "?mode=ro", uri=True)
     try:
         n_papers = 0
         n_unver = 0
@@ -189,9 +184,10 @@ def recount(real_env):
 
 # ── ① 装置自证 ────────────────────────────────────────────────────
 
+@pytest.mark.real_library
 def test_装置自证_跑的是真库(real_env: Path) -> None:
     """⚠ 装置不对 = 后面全白测：打到了沙箱/空库 ⇒ 断言会**空过**。"""
-    con = sqlite3.connect("file:%s?mode=ro" % real_env, uri=True)
+    con = sqlite3.connect(real_env.as_uri() + "?mode=ro", uri=True)
     try:
         n_chunks = con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_papers = con.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
@@ -203,6 +199,7 @@ def test_装置自证_跑的是真库(real_env: Path) -> None:
 
 # ── ② 端点本身 ────────────────────────────────────────────────────
 
+@pytest.mark.real_library
 def test_端点没降级_欠账不是空的(payload) -> None:
     """⚠ 「量不到」不是「没有欠账」⇒ 真库上必须**真的量到**。"""
     assert payload.get("status") == "ok"
@@ -211,6 +208,7 @@ def test_端点没降级_欠账不是空的(payload) -> None:
     assert payload.get("measured_at"), "缺 measured_at ⇒ 界面说不清这数算于何时"
 
 
+@pytest.mark.real_library
 def test_四笔账都在且都是量到了(payload) -> None:
     """⚠ 少一笔账 = 把那笔账藏起来（目标里明写「而不是藏起来」）。"""
     debts = payload["debts"]
@@ -220,6 +218,7 @@ def test_四笔账都在且都是量到了(payload) -> None:
             "「%s」在真库上 state=%r ⇒ 量不到却没说明" % (key, debts[key].get("state")))
 
 
+@pytest.mark.real_library
 def test_每笔账都带口径(payload) -> None:
     """⚖ 口径写在响应里 ⇒ 前端不许自己编一套说法。"""
     for key in DEBT_KEYS:
@@ -230,6 +229,7 @@ def test_每笔账都带口径(payload) -> None:
 
 # ── ③ 独立重算：每个数都要能被别人算出来 ──────────────────────────
 
+@pytest.mark.real_library
 def test_引用未核实_能被独立重算(payload, recount) -> None:
     """⚖ 尺子：Python 侧逐行 `json.loads`（产品走 SQL 的 `json_extract`）。"""
     got = payload["debts"]["citations_unverified"].get("papers")
@@ -238,6 +238,7 @@ def test_引用未核实_能被独立重算(payload, recount) -> None:
         % (got, recount["citations_unverified"]))
 
 
+@pytest.mark.real_library
 def test_碎块与空块_能被独立重算(payload, recount) -> None:
     """⚖ 尺子：Python 侧重算（**如实模拟** SQLite 的 `length()` 与 `trim()`）。"""
     body = payload["debts"]["body_incomplete"]
@@ -247,6 +248,7 @@ def test_碎块与空块_能被独立重算(payload, recount) -> None:
         "空块：端点 %s，独立重算 %s" % (body.get("empty_blocks"), recount["empty_blocks"]))
 
 
+@pytest.mark.real_library
 def test_无小节名块_能被独立重算(payload, recount) -> None:
     body = payload["debts"]["body_incomplete"]
     assert body.get("no_section_blocks") == recount["no_section_blocks"], (
@@ -254,6 +256,7 @@ def test_无小节名块_能被独立重算(payload, recount) -> None:
         % (body.get("no_section_blocks"), recount["no_section_blocks"]))
 
 
+@pytest.mark.real_library
 def test_向量缺口_能被独立重算(payload, recount) -> None:
     """⚖ 尺子：**另一条 SQL 形状**（`NOT IN` vs 产品的 `LEFT JOIN`）+ Python 侧数篇数。"""
     vec = payload["debts"]["vector_gap"]
@@ -263,6 +266,7 @@ def test_向量缺口_能被独立重算(payload, recount) -> None:
         "向量缺口（篇）：端点 %s，独立重算 %s" % (vec.get("papers"), recount["miss_papers"]))
 
 
+@pytest.mark.real_library
 def test_向量缺口_两档_能被独立重算(payload, recount) -> None:
     """⚖⚠ **D31**：毛缺口必须能拆成「能还的」与「按策略不补的」。
 
@@ -289,6 +293,7 @@ def test_向量缺口_两档_能被独立重算(payload, recount) -> None:
         % (vec.get("unfillable_papers"), recount["unfillable_papers"]))
 
 
+@pytest.mark.real_library
 def test_向量缺口_两档加起来等于毛缺口(payload) -> None:
     """⚖ 口径自洽：两档之和必须等于毛缺口 ⇒ 不许有第三档漏在外面。"""
     vec = payload["debts"]["vector_gap"]
@@ -298,6 +303,7 @@ def test_向量缺口_两档加起来等于毛缺口(payload) -> None:
         % (total, vec.get("blocks")))
 
 
+@pytest.mark.real_library
 def test_空间占用_等于文件实际大小(payload, recount) -> None:
     """⚖ 尺子：`os.path.getsize`（产品用 `path.stat().st_size`）。"""
     got = payload["debts"]["space"].get("total_bytes")
@@ -358,6 +364,7 @@ def _independent_snapshots(db_path: Path):
     return merged
 
 
+@pytest.mark.real_library
 def test_库族实占_能被独立重算(payload, real_env) -> None:
     """⚖ 端点报的 `footprint_bytes` 必须等于「主库 + 边车 + 全部快照」。"""
     space = payload["debts"]["space"]
@@ -373,6 +380,7 @@ def test_库族实占_能被独立重算(payload, real_env) -> None:
         % (space.get("footprint_bytes"), expect, live, sum(snaps.values())))
 
 
+@pytest.mark.real_library
 def test_实占必须大于主库文件(payload, real_env) -> None:
     """⚖ 不变量：有快照时**实占 > 主库文件**（快照在占磁盘这件事看得见）。
 
@@ -384,6 +392,7 @@ def test_实占必须大于主库文件(payload, real_env) -> None:
         "有 %d 份快照却报不出实占 ⇒ 那笔账被藏起来了" % len(snaps))
 
 
+@pytest.mark.real_library
 def test_快照清单与可回收量能被独立重算(payload, real_env) -> None:
     """⚖ 快照清单的份数/字节、以及「可回收」的量，都要能被别人重算出来。"""
     space = payload["debts"]["space"]
@@ -405,6 +414,7 @@ def test_快照清单与可回收量能被独立重算(payload, real_env) -> Non
 
 # ── ④ 不变量（库长大也不会失效） ──────────────────────────────────
 
+@pytest.mark.real_library
 def test_分母与库规模一致(payload) -> None:
     """⚖ 口径不分家：`of_blocks` / `of_papers` 必须就是库的真实规模。"""
     lib = payload["library"]
@@ -417,6 +427,7 @@ def test_分母与库规模一致(payload) -> None:
     assert cit.get("of_papers") == lib.get("papers")
 
 
+@pytest.mark.real_library
 def test_每笔账都不超过分母(payload) -> None:
     """⚖ 一笔账不可能比它衡量的东西还多。"""
     lib = payload["library"]
@@ -429,6 +440,7 @@ def test_每笔账都不超过分母(payload) -> None:
     assert d["vector_gap"]["papers"] <= lib["papers"]
 
 
+@pytest.mark.real_library
 def test_碎块与空块互斥(payload) -> None:
     """⚖ 端点注释里写死过的一条：两块**不能同时**被算成「碎块」和「空块」
     ⇒ 界面上两个数才不会互相矛盾。"""
@@ -436,6 +448,7 @@ def test_碎块与空块互斥(payload) -> None:
     assert body["short_blocks"] + body["empty_blocks"] <= body["of_blocks"]
 
 
+@pytest.mark.real_library
 def test_向量缺口加有向量等于总块数(payload, recount) -> None:
     """⚖ 缺 + 有 = 全部（今天相等靠 schema：`embeddings.chunk_id` 是主键）。"""
     vec = payload["debts"]["vector_gap"]
@@ -444,6 +457,7 @@ def test_向量缺口加有向量等于总块数(payload, recount) -> None:
         % (vec["blocks"], recount["vectors"], payload["library"]["blocks"]))
 
 
+@pytest.mark.real_library
 def test_空间分组不许丢账(payload) -> None:
     """⚖ 端点注释里写死过的一条：「各类之和 ≠ 库大小」⇒ 界面自己跟自己打架。"""
     space = payload["debts"]["space"]
@@ -497,6 +511,7 @@ def _read_ledger_snapshot() -> dict:
     return json.loads(m.group(1))
 
 
+@pytest.mark.real_library
 def test_账本里的现状快照_与真库一致(recount) -> None:
     """★ 「现在是什么状况」不许静默过期。
 

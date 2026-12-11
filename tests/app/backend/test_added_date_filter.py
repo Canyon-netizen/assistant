@@ -248,21 +248,15 @@ def test_facets计数不受自己这一维的筛选影响(dated_db):
 
 
 @pytest.fixture
-def real_dated(real_library_db, monkeypatch):
-    """把产品与判据都指到**同一份真库**。
-
-    ⚠⚠ 根 `conftest.py` 把 `ASSISTANT_DATA_DIR` **和** `PAPERS_DB` 都指向沙箱
-    ⇒ pytest 里 `library.db_path()` 拿到的**不是真库**
-    ⇒ 两边不是同一个数据集时，判据报的是**假红**（2026-10-20 实测踩过）。
-    """
-    if not real_library_db.exists():
-        pytest.skip("需要真库")
-    monkeypatch.setattr(library, "db_path", lambda: real_library_db)
-    return real_library_db
+def real_dated(real_library_snapshot, monkeypatch):
+    """将产品和独立 SQL 绑定到同一份真实语料的临时副本。"""
+    monkeypatch.setattr(library, "db_path", lambda: real_library_snapshot)
+    return real_library_snapshot
 
 
+@pytest.mark.real_library
 def test_装置自证_跑的是真库(real_dated):
-    conn = sqlite3.connect("file:%s?mode=ro" % real_dated, uri=True)
+    conn = sqlite3.connect(real_dated.as_uri() + "?mode=ro", uri=True)
     try:
         n_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
     finally:
@@ -270,9 +264,10 @@ def test_装置自证_跑的是真库(real_dated):
     assert n_papers > 10_000, "篇数不像真库（%d）⇒ 装置指错了库" % n_papers
 
 
+@pytest.mark.real_library
 def test_真库里facets的按日计数与判据自己的算法一致(real_dated):
     """⚖ 尺子在本判据这边（自己转本地日），产品那边只给计数。"""
-    conn = sqlite3.connect("file:%s?mode=ro" % real_dated, uri=True)
+    conn = sqlite3.connect(real_dated.as_uri() + "?mode=ro", uri=True)
     try:
         want = {}
         for (added,) in conn.execute("SELECT added_at FROM papers"):
@@ -291,9 +286,10 @@ def test_真库里facets的按日计数与判据自己的算法一致(real_dated
             "facets.added[%r] 应当是 %d，实为 %r" % (d, n, bucket.get(d)))
 
 
+@pytest.mark.real_library
 def test_真库里按某一天筛出来的篇数与判据口径一致(real_dated):
     """⚖ 端到端：**筛出来的篇数**也要与判据自己的算法一致。"""
-    conn = sqlite3.connect("file:%s?mode=ro" % real_dated, uri=True)
+    conn = sqlite3.connect(real_dated.as_uri() + "?mode=ro", uri=True)
     try:
         day, want = conn.execute(
             "SELECT substr(added_at,1,10), COUNT(*) FROM papers "
@@ -301,7 +297,7 @@ def test_真库里按某一天筛出来的篇数与判据口径一致(real_dated
     finally:
         conn.close()
     # ⚖ 判据自己把那一天换算成本地日（UTC 日与本地日可能不是同一天）
-    conn = sqlite3.connect("file:%s?mode=ro" % real_dated, uri=True)
+    conn = sqlite3.connect(real_dated.as_uri() + "?mode=ro", uri=True)
     try:
         want_local = 0
         for (added,) in conn.execute(

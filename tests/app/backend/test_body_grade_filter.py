@@ -177,21 +177,15 @@ def test_facets计数不受自己这一维的筛选影响(graded_db):
 
 
 @pytest.fixture
-def real_grading(real_library_db, monkeypatch):
-    """把产品与判据都指到**同一份真库**。
-
-    ⚠⚠ 根 `conftest.py` 把 `ASSISTANT_DATA_DIR` **和** `PAPERS_DB` 都指向沙箱
-    ⇒ pytest 里 `library.db_path()` 拿到的**不是真库**
-    ⇒ 两边不是同一个数据集时，判据报的是**假红**（2026-10-20 实测踩过）。
-    """
-    if not real_library_db.exists():
-        pytest.skip("需要真库")
-    monkeypatch.setattr(library, "db_path", lambda: real_library_db)
-    return real_library_db
+def real_grading(real_library_snapshot, monkeypatch):
+    """将产品和独立 SQL 绑定到同一份真实语料的临时副本。"""
+    monkeypatch.setattr(library, "db_path", lambda: real_library_snapshot)
+    return real_library_snapshot
 
 
+@pytest.mark.real_library
 def test_装置自证_跑的是真库(real_grading):
-    conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
+    conn = sqlite3.connect(real_grading.as_uri() + "?mode=ro", uri=True)
     try:
         n_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
@@ -217,8 +211,10 @@ def _stored_grade_totals(conn):
     return want
 
 
+@pytest.mark.real_library
 def test_真库里facets的三档计数与判据自己的SQL一致(real_grading):
-    conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
+    """⚖ 尺子在本判据这边（自己数块数），产品那边只给计数。"""
+    conn = sqlite3.connect(real_grading.as_uri() + "?mode=ro", uri=True)
     try:
         want = _stored_grade_totals(conn)
     finally:
@@ -228,8 +224,10 @@ def test_真库里facets的三档计数与判据自己的SQL一致(real_grading)
     assert (res.get("facets") or {}).get("body_grade") == want
 
 
+@pytest.mark.real_library
 def test_真库里按只有摘要筛出来的篇数与判据口径一致(real_grading):
-    conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
+    """⚖ 端到端：**筛出来的篇数**也要与判据自己的 SQL 一致。"""
+    conn = sqlite3.connect(real_grading.as_uri() + "?mode=ro", uri=True)
     try:
         want = _stored_grade_totals(conn)["abstract_only"]
     finally:
