@@ -575,8 +575,13 @@ def test_redact_backup_context_before_packet_construction(tmp_path, monkeypatch)
     assert "keep checks [REDACTED]" in forwarded and "user [REDACTED]" in forwarded
 
 
-def test_invalid_dates_never_echo_request_values(runtime, tmp_path, monkeypatch):
-    bad_value = "2026-99-99T00:00:00 refresh_token=secret-date-value"
+@pytest.mark.parametrize("bad_value", [
+    "2026-99-99T00:00:00 refresh_token=secret-date-value",
+    "2027-01-15T08:01:40ZZ",
+    "2027-01-15T08:01:40+00:00Z",
+    "2027-01-15T08:01:40Z+00:00",
+])
+def test_invalid_dates_never_echo_request_values(runtime, tmp_path, monkeypatch, bad_value):
     policy = {"mode": "deadline_explore", "deadline_iso": bad_value}
     with pytest.raises(ValueError, match="须为有效的 ISO-8601") as error:
         BudgetPolicy("deadline_explore", deadline_iso=bad_value)
