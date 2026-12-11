@@ -20,20 +20,10 @@
 **净减 2329 条**，而日志里只有一行「降级为纯全文索引」——
 读的人以为这篇「一直没有向量」，事实是它**本来有、现在没了**。
 
-## ⚠⚠ 第一版把计数放在错的地方（变异台抓不到、实测抓到了）
+## 在删除旧块之前统计向量
 
-我第一版把计数放在 `DELETE FROM chunks` **之前**。实测 `掉的向量` **恒为 0**。
-
-真因是我漏读了 schema 里的**第一级**级联：
-
-    INSERT OR REPLACE INTO papers ...     ← 这一行就会删掉旧 papers 行
-                                            ⇒ 连带删光该 pid 的 chunks
-                                            ⇒ 再连带删光向量
-
-⇒ 账在**比 `DELETE FROM chunks` 更早的地方**就被抹掉了。
-
-⚠ 这类「位置错了但断言照样通过」的缺陷，**只有真的跑一遍数据才看得见**：
-它既不是逻辑错误也不是断言错误，是**时序错误**。
+原先替换论文行会触发级联删除，还没执行 DELETE FROM chunks 就已经丢了向量。
+论文现在原位更新，测试记录实际执行的 SQL，验证统计早于旧块删除。
 
 ## 为什么不能改成「embedding 不可用就别删旧块」
 
@@ -58,7 +48,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -192,48 +181,22 @@ def test_重切后向量确实没了_证明这条判据盯的是真问题():
     assert _数(conn)[1] == 0, "向量没被删 ⇒ 现在的「留痕」是假的（那才是真问题）"
 
 
-# ── 位置约束：计数必须早于 INSERT OR REPLACE
+def test_先统计旧向量再删除旧块():
+    conn, tmp = _库()
+    txt = _造全文(tmp)
+    _放论文(conn, "P1", txt)
+    _塞向量(conn, "P1", 3)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        P.index_pdf(conn, str(txt), paper_id="P1", embed=False)
+    finally:
+        conn.set_trace_callback(None)
+        conn.close()
 
-def test_计数必须早于_insert_or_replace_papers():
-    """⚠⚠ 这是本组最容易重犯的一个错，而且**断言通过、功能却是坏的**。
-
-    `chunks.paper_id REFERENCES papers(id) ON DELETE CASCADE`
-    ⇒ `INSERT OR REPLACE INTO papers` 就会连带清空该 pid 的块与向量。
-
-    我第一版把计数放在 `DELETE FROM chunks` 之前 —— 那里已经是**太晚了**，
-    实测 `掉的向量` 恒为 0，所以「留痕」功能等于没有，而所有基于
-    `index_pdf` 行为的判据**照样全绿**。
-
-    ⇒ 只能从源码上钉顺序：统计那段必须在 papers 的写操作之前。
-    """
-    src = (_ROOT / "indexer" / "pipeline.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    fn = next(n for n in ast.walk(tree)
-              if isinstance(n, ast.FunctionDef) and n.name == "index_pdf")
-
-    行 = {}
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
-            行.setdefault(n.targets[0].id, n.lineno)
-        if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
-            行.setdefault(n.target.id, n.lineno)
-
-    # 写 papers 的那一行
-    写papers = None
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "execute":
-            seg = ast.get_source_segment(src, n) or ""
-            if "INSERT OR REPLACE INTO papers" in seg:
-                写papers = n.lineno
-                break
-    assert 写papers, "没找到 papers 的写操作 —— 判据跟不上代码，先更新判据"
-
-    计数行 = 行.get("掉的向量")
-    assert 计数行, "找不到「掉的向量」的赋值 ⇒ 留痕逻辑被删了"
-    assert 计数行 < 写papers, (
-        "计数发生在 `INSERT OR REPLACE INTO papers` **之后**（第 %d 行 vs %d 行）"
-        " ⇒ 那时 chunks 已被第一级 CASCADE 清空，计数恒为 0，"
-        "「留痕」等于没有功能，而基于行为的判据仍会全绿。" % (计数行, 写papers))
+    counts = [i for i, sql in enumerate(statements) if sql.startswith("SELECT COUNT(*) FROM embeddings")]
+    deletes = [i for i, sql in enumerate(statements) if sql.startswith("DELETE FROM chunks WHERE")]
+    assert counts and deletes and counts[0] < deletes[0]
 
 
 def test_计数用的sql必须走_embeddings_而不是块数():
