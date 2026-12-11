@@ -40,7 +40,7 @@ output_schema:
 
 failure_handling:
   retry_count: 0
-  fallback: "文件损坏/不是 parquet 时返回 pyarrow 原始错误"
+  fallback: "缺少 PyArrow 时返回依赖错误。文件损坏或不是 Parquet 时返回读取错误。"
 
 cost_estimate:
   tokens_per_call: 0
