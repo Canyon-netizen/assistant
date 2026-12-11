@@ -174,6 +174,18 @@ def real_library_snapshot(real_library_evidence: Path, tmp_path_factory) -> Path
     return snapshot
 
 
+@pytest.fixture
+def real_library_runtime(real_library_snapshot, tmp_path, monkeypatch) -> Path:
+    """让生产检索入口选择论文快照，其他运行状态保存在测试目录。"""
+    from app.backend import chat
+
+    monkeypatch.setattr(chat, "_papers_db_path", lambda: real_library_snapshot)
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPERS_DB", str(real_library_snapshot))
+    monkeypatch.setenv("PAPER_EMBED_URL", "http://127.0.0.1:9")
+    return real_library_snapshot
+
+
 # ── embedding 后端的失败记忆：**每条测试之间必须清干净（2026-10-07） ──
 #
 # ⚠⚠ 写在共享 conftest 而不是判据文件里，是因为踩到的**不是某一个测试的错**：

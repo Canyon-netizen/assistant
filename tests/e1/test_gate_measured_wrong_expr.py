@@ -47,7 +47,6 @@ docstring 写着要消灭的「谎报高精度」，被桥接留了个后门。
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -62,14 +61,10 @@ from app.backend import library as L          # noqa: E402
 from indexer import search as S                # noqa: E402
 from app.backend import chat as C              # noqa: E402
 
-DB = ROOT / "memory_store" / "papers.db"
-pytestmark = pytest.mark.skipif(not DB.exists(), reason="真库不存在")
-
-
 @pytest.fixture(scope="module")
-def ro_conn():
+def ro_conn(real_library_evidence):
     """**只读**连接。真库全程不开写。"""
-    conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    conn = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     yield conn
     conn.close()
@@ -77,7 +72,7 @@ def ro_conn():
 
 # ── 缺陷一：门控必须与取回用同一个表达式 ──────────────────────────
 
-def test_门控用的表达式必须与取回用的同一个(ro_conn):
+def test_门控用的表达式必须与取回用的同一个(ro_conn, real_library_evidence):
     """核心断言：两条路径的表达式必须**逐字节相同**。
 
     这是最直接的不变量 —— 门控量 A、召回走 B，两者永远对不上。
@@ -87,7 +82,7 @@ def test_门控用的表达式必须与取回用的同一个(ro_conn):
         # 取回路径（`_fts_exact` 里用的就是这个）
         assert exact_expr == S._fts_query_bridged(q)[0]
         # 门控路径
-        facts = S.PaperRetriever(db_path=str(DB))._exact_match_facts(q)
+        facts = S.PaperRetriever(db_path=str(real_library_evidence))._exact_match_facts(q)
         # 用门控自己的表达式重数一次，必须等于它报出来的数
         if exact_expr:
             n = ro_conn.execute(
@@ -99,7 +94,7 @@ def test_门控用的表达式必须与取回用的同一个(ro_conn):
             )
 
 
-def test_中文泛用词必须触发diffuse(ro_conn, monkeypatch):
+def test_中文泛用词必须触发diffuse(ro_conn, real_library_evidence, monkeypatch):
     """⚠⚠⚠ **2026-10-23：这条判据原来钉的是「巧合」，本轮改钉「机制」**。
 
     ## 原来那行断言为什么**不可能**再成立
@@ -129,7 +124,7 @@ def test_中文泛用词必须触发diffuse(ro_conn, monkeypatch):
     ⇒ ⇒ 前置条件不满足就 **skip**（而不是含混地绿掉）。
     """
     total_chunks = ro_conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-    r = S.PaperRetriever(db_path=str(DB))
+    r = S.PaperRetriever(db_path=str(real_library_evidence))
     hits, _ = r._exact_match_facts("强化学习")
     ratio = hits / total_chunks
     if ratio < 0.005:
@@ -146,20 +141,20 @@ def test_中文泛用词必须触发diffuse(ro_conn, monkeypatch):
         f"（{hits2} ≤ {lim2}）⇒ diffuse 这条路已经断了")
 
 
-def test_定向查询不许被误伤(ro_conn):
+def test_定向查询不许被误伤(ro_conn, real_library_evidence):
     """门控修好之后不能变成「中文一律 diffuse」。
 
     实测：多模态 2.1% / 注意力机制 0.2% / 预训练 0.6% —— 都够具体。
     """
-    r = S.PaperRetriever(db_path=str(DB))
+    r = S.PaperRetriever(db_path=str(real_library_evidence))
     for q in ("多模态", "注意力机制", "预训练", "大语言模型"):
         hits, lim = r._exact_match_facts(q)
         assert hits <= lim, f"「{q}」命中 {hits} 未超阈值 {lim}，却被判成无区分度"
 
 
-def test_英文查询行为不变(ro_conn):
+def test_英文查询行为不变(ro_conn, real_library_evidence):
     """英文侧两侧本来就是同一条表达式 ⇒ 修前修后必须完全一致。"""
-    r = S.PaperRetriever(db_path=str(DB))
+    r = S.PaperRetriever(db_path=str(real_library_evidence))
     for q, want_diffuse in (("a", True), ("the", True), ("protein folding", False)):
         hits, lim = r._exact_match_facts(q)
         assert (hits > lim) is want_diffuse, f"「{q}」的 diffuse 判定变了"
@@ -213,7 +208,7 @@ def test_徽章线与召回侧门控已解耦(monkeypatch):
         "本判据证不了任何东西")
 
 
-def test_端到端_中文泛用词现在会下发diffuse状态(monkeypatch):
+def test_端到端_中文泛用词现在会下发diffuse状态(real_library_runtime, monkeypatch):
     """载荷层：`status["diffuse"]` 现在真的会被置位。
 
     ⚠⚠⚠ **2026-10-23：同上一条 ⇒ 阈值压到该词实际占比以下**。
@@ -223,7 +218,6 @@ def test_端到端_中文泛用词现在会下发diffuse状态(monkeypatch):
     阈值压到 2%（低于实测 3.73%）⇒ 「门控 → 逐条徽章 → 状态」这条链
     必须仍然把 diffuse 送到 `status` 里。
     """
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(ROOT / "memory_store"))
     # ⚖ 2% < 实测 3.73%（2026-10-23）⇒ 该词必须被判成 diffuse
     monkeypatch.setattr(S, "_LABEL_NOISE_CAPTURE_RATIO", 0.02)
     _srcs, st = C.retrieve_sources_detailed("强化学习", top_k=4)
@@ -237,20 +231,20 @@ def test_端到端_中文泛用词现在会下发diffuse状态(monkeypatch):
     )
 
 
-def test_端到端_定向查询不发diffuse状态(monkeypatch):
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(ROOT / "memory_store"))
+def test_端到端_定向查询不发diffuse状态(real_library_runtime):
     _srcs, st = C.retrieve_sources_detailed("注意力机制", top_k=4)
+    assert st["state"] == "ok", st
     assert not st.get("diffuse"), "「注意力机制」只覆盖 0.2%，不该被说成没筛选力"
 
 
-def test_逐条标签仍用原查询_红线2没被破坏(ro_conn):
+def test_逐条标签仍用原查询_红线2没被破坏(ro_conn, real_library_evidence):
     """`_matched_exactly` **必须**继续用原查询。
 
     逐条标签问的是「这条是不是你原话的字面命中」——
     英文支路命中的块确实不是中文逐字命中，标「≈已放宽」才是诚实的。
     门控问的是「这次覆盖了库里多大比例」，两者职责不同，不能一起改。
     """
-    r = S.PaperRetriever(db_path=str(DB))
+    r = S.PaperRetriever(db_path=str(real_library_evidence))
     # 「强化学习」的未桥接表达式命中 385 块；桥接后 5958 块。
     # 一条只在桥接支路里出现的 chunk，逐条标签必须判 False（= relaxed）。
     unbridged = S._fts_query("强化学习")
@@ -267,8 +261,7 @@ def test_逐条标签仍用原查询_红线2没被破坏(ro_conn):
 
 # ── 缺陷二：放宽的判据必须是全局命中数，不是当页行数 ──────────────
 
-def test_翻过精确结果最后一页不许切到放宽路(monkeypatch):
-    monkeypatch.setenv("PAPERS_DB", str(DB))
+def test_翻过精确结果最后一页不许切到放宽路(real_library_runtime):
     q = "人类反馈强化学习"
     first = L.list_papers(q=q, limit=20, offset=0)
     assert first["total"] > 0, "精确路本来就有命中"
@@ -285,9 +278,8 @@ def test_翻过精确结果最后一页不许切到放宽路(monkeypatch):
     )
 
 
-def test_翻页时结果必须与第一页同源(monkeypatch):
+def test_翻页时结果必须与第一页同源(real_library_runtime):
     """翻页只该换**哪几条**，不该换**哪一批**。"""
-    monkeypatch.setenv("PAPERS_DB", str(DB))
     q = "人类反馈强化学习"
     p1 = L.list_papers(q=q, limit=20, offset=0)
     p2 = L.list_papers(q=q, limit=20, offset=20)

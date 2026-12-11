@@ -31,8 +31,8 @@
 """
 from __future__ import annotations
 
-import re
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -41,37 +41,16 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-REAL_DB = ROOT / "memory_store/papers.db"
 # 实测存在、且是 2026 年 agentic-AI 论文（正文英文 + 中文 TLDR）的两篇
 PID_ARXIV = "2607.00083v1"
 PID_BIORXIV = "10.64898/2026.07.13.738284v1"
 
 
-@pytest.fixture(scope="module")
-def real_paper_snapshot(tmp_path_factory):
-    import sqlite3
-    if not REAL_DB.exists():
-        pytest.skip("真库不在")
-    path = tmp_path_factory.mktemp("scope-library") / "papers.db"
-    source = sqlite3.connect(REAL_DB.resolve().as_uri() + "?mode=ro", uri=True)
-    destination = sqlite3.connect(path)
-    try:
-        source.backup(destination)
-    finally:
-        destination.close()
-        source.close()
-    return path
-
-
 @pytest.fixture
-def real_db_env(monkeypatch, tmp_path, real_paper_snapshot):
-    # 只读取得真实库快照；会话与模型边界独立，不能访问用户模型或写用户会话。
+def real_db_env(monkeypatch, tmp_path, real_library_runtime):
     from app.backend import chat
-    monkeypatch.setattr(sys.modules[__name__], "REAL_DB", real_paper_snapshot)
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("PAPER_EMBED_URL", "http://127.0.0.1:9")
-    monkeypatch.setattr(chat, "_papers_db_path", lambda: real_paper_snapshot)
     from app.backend.session import SessionStore
+
     store = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr(chat, "get_store", lambda: store)
 
@@ -80,65 +59,44 @@ def real_db_env(monkeypatch, tmp_path, real_paper_snapshot):
 
     monkeypatch.setattr(chat, "iter_reply_deltas", no_generation)
     monkeypatch.setattr(chat, "generate_reply_full", no_generation)
+    return real_library_runtime
 
 
-def _skip_no_db():
-    if not REAL_DB.exists():
-        pytest.skip("真库不在，跳过（不拿假库冒充真库）")
+def test_精确和放宽检索都限定论文与小节(tmp_path):
+    from db import connect
+    from db.fts_shape import fts_insert_chunk
+    from indexer.search import PaperRetriever
 
+    path = tmp_path / "scoped.db"
+    entries = [
+        ("p1", "Methods", "orbit"),
+        ("p1", "Methods", "orbiting"),
+        ("p1", "Results", "orbit"),
+        ("p2", "Methods", "orbit"),
+        ("p2", "Methods", "orbiting"),
+    ]
+    with closing(connect(str(path))) as conn, conn:
+        conn.executemany("INSERT INTO papers(id,title) VALUES (?,?)", [
+            ("p1", "First paper"), ("p2", "Second paper"),
+        ])
+        ids = []
+        for seq, (paper_id, section, text) in enumerate(entries):
+            chunk = conn.execute(
+                "INSERT INTO chunks(paper_id,seq,text,section,tokens) VALUES (?,?,?,?,1)",
+                (paper_id, seq, text, section),
+            )
+            ids.append(chunk.lastrowid)
+            fts_insert_chunk(conn, chunk.lastrowid, text, paper_id)
 
-# ── 1. 作用域真的压进了 SQL ───────────────────────────────────────
-
-def test_作用域压进SQL而不是取回后过滤(real_db_env):
-    """判据落在 SQL 上：两条路都带 paper_id 过滤。
-
-    只判「返回的 paper_id 都对」是不够的 —— 取回后过滤也能满足它，
-    而取回后过滤在"这篇的核心贡献是什么"这种查询上给 0 条。
-    """
-    import inspect
-
-    from indexer.search import PaperRetriever, _scope_clause
-
-    # 编译出的片段与参数
-    assert _scope_clause(PID_ARXIV) == (" AND paper_id = ?", (PID_ARXIV,))
-    assert _scope_clause("") == ("", ())
-    assert _scope_clause(None) == ("", ())
-
-    # 两条路都必须收下 paper_scope —— 漏掉任何一路，
-    # "精确路 0 命中时放宽路会把全库的块放进来"
-    for fn in (PaperRetriever._fts_exact, PaperRetriever._fts_relaxed):
-        sig = inspect.signature(fn)
-        assert "paper_scope" in sig.parameters, f"{fn.__name__} 没有 paper_scope 参数"
-        assert sig.parameters["paper_scope"].default == "", (
-            f"{fn.__name__} 的 paper_scope 必须默认空 —— "
-            f"有默认才能保证未设作用域时逐字节等价于改之前")
-        # ⚠⚠ 2026-10-04 加小节作用域后，`section` 有**同样的两个**理由：
-        #   ① 必须默认空（未设小节时逐字节等价于改之前）
-        #   ② 两路都必须收到 —— 漏掉一路，那一路就会在小节内放进**整篇**的块
-        assert "section" in sig.parameters, f"{fn.__name__} 没有 section 参数"
-        assert sig.parameters["section"].default == "", (
-            f"{fn.__name__} 的 section 必须默认空")
-    # _fts_search 必须往**两路都**转发，逐个调用点验 ——
-    # ⚠ 不能只数 `paper_scope` 出现次数：签名 + 文档 + 两个调用点共 4 处，
-    #   删掉一个调用点还剩 3 处，"出现 >= 3 次"照样通过。
-    #   （"计数式"判据的通病：它验的是数量，不是那件具体的事。）
-    # ⚠⚠ 2026-10-04：这条用的是**源码正则**，所以调用形状一改它就红。
-    #   这次红**不代表**产品坏了 —— 意图是「两路都收到作用域 + 小节」，
-    #   意图没变，形状变了。⇒ 正则跟着更新，并且**同时**要求转发 `section`
-    #   （只放宽成 `paper_scope\s*[,)]` 的话，「小节只进了一路」就又溜过去了）。
-    src = inspect.getsource(PaperRetriever._fts_search)
-    for call in ("_fts_exact", "_fts_relaxed"):
-        assert re.search(
-                r"self\.%s\(\s*query,\s*limit,\s*paper_scope,\s*section\s*\)" % call, src), (
-            f"_fts_search 没有把 paper_scope + section 透传给 {call} —— "
-            f"漏掉哪一路，那一路就会在小节作用域内放进整篇（或全库）的块")
+    retriever = PaperRetriever(db_path=str(path))
+    assert set(retriever._fts_search("orbit")) == set(ids)
+    assert retriever._fts_search("orbit", paper_scope="p1", section="Methods") == ids[:2]
 
 
 def test_作用域内只召回这一篇(real_db_env):
-    _skip_no_db()
     from indexer.search import PaperRetriever
 
-    r = PaperRetriever(db_path=str(REAL_DB))
+    r = PaperRetriever(db_path=str(real_db_env))
     hits = r.retrieve("steering vector", top_k=4, paper_scope=PID_ARXIV)
     assert hits, "这一篇里明明有 steering vector"
     assert {h["paper_id"] for h in hits} == {PID_ARXIV}, (
@@ -147,10 +105,9 @@ def test_作用域内只召回这一篇(real_db_env):
 
 def test_不设作用域时行为不变(real_db_env):
     """对照组：作用域是**加法**，不能动到原来那条路。"""
-    _skip_no_db()
     from indexer.search import PaperRetriever
 
-    r = PaperRetriever(db_path=str(REAL_DB))
+    r = PaperRetriever(db_path=str(real_db_env))
     a = r.retrieve("steering vector", top_k=4)
     b = r.retrieve("steering vector", top_k=4, paper_scope="")
     assert [h["chunk_id"] for h in a] == [h["chunk_id"] for h in b], (
@@ -159,10 +116,9 @@ def test_不设作用域时行为不变(real_db_env):
 
 def test_作用域透传到向量数据检查与排名(real_db_env, monkeypatch):
     """这条守产品接线；实际 SQL 先限定的行为另由合成 SQLite 旅程验证。"""
-    _skip_no_db()
     from indexer.search import PaperRetriever
 
-    r = PaperRetriever(db_path=str(REAL_DB))
+    r = PaperRetriever(db_path=str(real_db_env))
     called = []
     monkeypatch.setattr(r, "has_embeddings", lambda **kw: called.append(("has", kw)) or True)
     monkeypatch.setattr(r, "_embed_query", lambda q: called.append("embed") or [0.0])
@@ -180,7 +136,6 @@ def test_作用域透传到向量数据检查与排名(real_db_env, monkeypatch)
 # ── 2. 降级：退回开篇，且必须标出来 ───────────────────────────────
 
 def test_作用域内零命中退回开篇并标记(real_db_env):
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, st = retrieve_sources_detailed("这篇的核心贡献是什么", 4, PID_ARXIV)
@@ -251,7 +206,6 @@ def test_降级时每条都标overview(real_db_env):
     ⇒ ⇒ 判据用 **or**（两套契约任一即可），**不是**放松：
       「没标出自己不是命中」**仍然**判红。
     """
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, _ = retrieve_sources_detailed("这篇讲了什么", 4, PID_ARXIV)
@@ -275,7 +229,6 @@ def test_开篇不含抓取元信息(real_db_env):
 
     它远高于长度下限，靠长度滤不掉 —— 必须靠标记。
     """
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, _ = retrieve_sources_detailed("这篇讲了什么", 4, PID_ARXIV)
@@ -287,7 +240,6 @@ def test_开篇不含抓取元信息(real_db_env):
 
 def test_命中时不标降级(real_db_env):
     """对照组：真的定位到了就不该说「没找到」。误报和漏报一样有害。"""
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, st = retrieve_sources_detailed("steering vector", 4, PID_ARXIV)
@@ -297,7 +249,6 @@ def test_命中时不标降级(real_db_env):
 
 def test_库里没有这篇时不退回开篇(real_db_env):
     """「这篇不在库里」和「这篇里没找到段落」必须分得开。"""
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, st = retrieve_sources_detailed("这篇讲了什么", 4, "不存在的论文id")
@@ -310,7 +261,6 @@ def test_库里没有这篇时不退回开篇(real_db_env):
 
 def test_作用域内应给满top_k段_否则少了一段(real_db_env):
     """概述选段不足时用更多引言或结论补足可用证据。"""
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, st = retrieve_sources_detailed("这篇的核心贡献是什么", 4, PID_ARXIV)
@@ -324,7 +274,6 @@ def test_作用域内应给满top_k段_否则少了一段(real_db_env):
 
 
 def test_作用域用专用上下文模板(real_db_env):
-    _skip_no_db()
     from app.backend.chat import build_context_text, retrieve_sources_detailed
 
     src, _ = retrieve_sources_detailed("steering vector", 4, PID_ARXIV)
@@ -412,7 +361,6 @@ def test_降级提示真的通过SSE发出(real_db_env):
     ⚖ 两种契约任一即可（前端都处理）⇒ **不是**放松：
       「事件里没有任何『这不是检索命中』的信号」**仍然**判红。
     """
-    _skip_no_db()
     ev = _collect_status_events("这篇的核心贡献是什么", PID_ARXIV)
     assert ev, (
         "没有发出 local_search_status —— 前端那条「这是开篇不是按问题定位的段落」"
@@ -434,7 +382,6 @@ def test_降级提示真的通过SSE发出(real_db_env):
 
 
 def test_关键词命中不误报开篇降级(real_db_env):
-    _skip_no_db()
     events = _collect_status_events("steering vector", PID_ARXIV)
     assert events and events[0]["state"] == "ok" and events[0]["count"] > 0
     assert all(not e.get("scoped_fallback") for e in events), (
@@ -442,7 +389,6 @@ def test_关键词命中不误报开篇降级(real_db_env):
 
 
 def test_关键词命中且语义不可用仍投递说明(real_db_env):
-    _skip_no_db()
     events = _collect_status_events("steering vector", PID_ARXIV)
     assert events and events[0]["semantic_degraded"]
     assert events[0]["semantic"]["state"] in ("unavailable", "no_vectors")
@@ -471,7 +417,6 @@ def test_未设作用域时SSE行为不变(real_db_env):
     ⚠ 顺带记：改之前本条是**绿的**，改之后红 —— 说明它确实抓到了
       「这条通道上新挂了东西」这个事实，只是它问的问题问得太宽。
     """
-    _skip_no_db()
     ev = _collect_status_events("检索增强生成怎么做", "")
     scoped_marks = [k for e in ev for k in e
                     if k.startswith("scoped") or k.startswith("scope_papers")]
@@ -492,10 +437,9 @@ def test_未设作用域时SSE行为不变(real_db_env):
 # **物理上**回答不了"实验是怎么做的"。读者问了三遍，拿到同一段原文三遍。
 
 def test_已展示过的块不会被重复给(monkeypatch, real_db_env):
-    _skip_no_db()
     from indexer.search import PaperRetriever
 
-    r = PaperRetriever(db_path=str(REAL_DB))
+    r = PaperRetriever(db_path=str(real_db_env))
     first = r.paper_overview(PID_ARXIV, top_k=4)
     assert first, "第一轮应当有内容"
     seen = {c["chunk_id"] for c in first}
@@ -508,7 +452,6 @@ def test_已展示过的块不会被重复给(monkeypatch, real_db_env):
 
 def _five_rounds(real_db_env):
     """跑五轮阅读，返回每轮的 `(问句, 新段落数, 该轮给的段, status)``。"""
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     qs = ["这篇讲了什么", "它的核心贡献是什么", "实验是怎么做的",
@@ -587,7 +530,6 @@ def test_五轮阅读给零段时必须说清原因(real_db_env):
 
 def test_每条来源都带chunk_id(real_db_env):
     """没有 chunk_id，跨轮就认不出"这段已经给过了"。"""
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     src, _ = retrieve_sources_detailed("steering vector", 4, PID_ARXIV)
@@ -602,12 +544,11 @@ def test_读完这一篇要说实话而不是说库里没有(real_db_env):
     「本地论文库已检索，没有命中」是谎报 —— 论文就在库里，
     只是读完了。状态不同，后者的修法完全不同。
     """
-    _skip_no_db()
     import sqlite3
 
     from app.backend.chat import retrieve_sources_detailed
 
-    conn = sqlite3.connect(REAL_DB.as_uri() + "?mode=ro", uri=True)
+    conn = sqlite3.connect(real_db_env.as_uri() + "?mode=ro", uri=True)
     try:
         allids = {r[0] for r in
                   conn.execute("SELECT id FROM chunks WHERE paper_id=?", (PID_ARXIV,))}
@@ -623,7 +564,6 @@ def test_读完这一篇要说实话而不是说库里没有(real_db_env):
 
 def test_没读过就说不该说读完了(real_db_env):
     """对照组：exclude 为空时绝不能报 exhausted。"""
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     _, st = retrieve_sources_detailed("这篇讲了什么", 4, PID_ARXIV, exclude_chunks=set())
@@ -662,7 +602,7 @@ def _all_chunk_ids(real_db_env):
     """这一篇的全部 chunk id（只读真库）。"""
     import sqlite3
 
-    conn = sqlite3.connect(REAL_DB.as_uri() + "?mode=ro", uri=True)
+    conn = sqlite3.connect(real_db_env.as_uri() + "?mode=ro", uri=True)
     try:
         return [r[0] for r in
                 conn.execute("SELECT id FROM chunks WHERE paper_id=?", (PID_ARXIV,))]
@@ -690,7 +630,6 @@ def test_读完的提示真的通过SSE发出(real_db_env, monkeypatch):
     ⚖ **函数层那条另有判据**：`test_读完这一篇要说实话而不是说库里没有`
     （exclude=全部 ⇒ 0 段 + `scoped_exhausted`）⇒ ⇒ 本条守的是**投递层**。
     """
-    _skip_no_db()
     import app.backend.chat as chat_mod
 
     allids = _all_chunk_ids(real_db_env)
@@ -713,7 +652,6 @@ def test_非续读追问不该报已读完(real_db_env, monkeypatch):
     ⚖ 误报和漏报**一样有害** ⇒ ⇒ 与 `test_读完的提示真的通过SSE发出`
     成对 ⇒ ⇒ 一条守「该说时说」，一条守「不该说时不说」。
     """
-    _skip_no_db()
     import app.backend.chat as chat_mod
 
     allids = _all_chunk_ids(real_db_env)
@@ -739,7 +677,6 @@ def test_排除集合传生成器也必须生效(real_db_env):
     ⚖ 这条判据**端到端**：真库 + 真函数 ⇒ 验的是「11 个消费点全对」，
     而不是「某一处对」。
     """
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     allids = _all_chunk_ids(real_db_env)
@@ -768,7 +705,6 @@ def test_排除集合传不可迭代对象必须降级而不是崩掉(real_db_en
     ⚖⚠ 它同时是入口物化那行 `try/except` 的**牙齿**：
     去掉 `try/except`（直接 `list(...)`）⇒ 这条当场红。
     """
-    _skip_no_db()
     from app.backend.chat import retrieve_sources_detailed
 
     try:

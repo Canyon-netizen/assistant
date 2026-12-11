@@ -184,17 +184,15 @@ def test_全部拿不到时给出可操作的原因(paperlib):
 
 # ── 5. 真库画像（只记录，不做判据）──────────────────────────────
 
-def test_真库pdf_path确实是空的_url才有用():
+@pytest.mark.real_library
+def test_真库pdf_path确实是空的_url才有用(real_library_evidence):
     """这条把「为什么以前拿不到」钉成可回归的事实。
 
     ⚠ 只读真库、只断言画像，不写任何东西。
     若哪天导入管线补上了 `pdf_path`，这条会红 —— 那是好事，
     提醒把判据里的「靠 url 解析」那段重新看一眼。
     """
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.is_file():
-        pytest.skip("真库不在，跳过")
-    conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    conn = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         n, with_pdf, with_url = conn.execute(
             "SELECT COUNT(*), "
