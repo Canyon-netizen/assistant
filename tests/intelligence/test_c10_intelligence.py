@@ -188,11 +188,15 @@ class TestABFramework:
 
         fw = ABFramework()
         fw.create_experiment("exp", ["control", "treat"], [0.5, 0.5])
-        # 大幅差异
-        for v in [0.1] * 50:
-            fw.record_metric(MetricObservation(experiment="exp", variant="control", user_id="u", metric_name="x", value=v))
-        for v in [0.9] * 50:
-            fw.record_metric(MetricObservation(experiment="exp", variant="treat", user_id="u", metric_name="x", value=v))
+        scores_by_variant = {
+            "control": [0.02, 0.07, 0.10, 0.13, 0.18],
+            "treat": [0.83, 0.86, 0.90, 0.94, 0.97],
+        }
+        for variant, scores in scores_by_variant.items():
+            for i, value in enumerate(scores * 10):
+                fw.record_metric(MetricObservation(
+                    experiment="exp", variant=variant, user_id=f"{variant}-{i}", metric_name="x", value=value,
+                ))
         sig = fw.significance("exp", "control", "treat")
         assert sig["significant"] is True
         assert sig["z_score"] > 1.96

@@ -131,11 +131,17 @@ class TestD059ScoreCalibration:
 
         fw = ABFramework()
         fw.create_experiment("e", ["c", "t"], [0.5, 0.5])
-        # 大幅差异
-        for _ in range(100):
-            fw.record_metric(MetricObservation(experiment="e", variant="c", user_id="u", metric_name="x", value=0.1))
-            fw.record_metric(MetricObservation(experiment="e", variant="t", user_id="u", metric_name="x", value=0.9))
+        scores_by_variant = {
+            "c": [0.04, 0.08, 0.12, 0.16],
+            "t": [0.82, 0.86, 0.94, 0.98],
+        }
+        for variant, scores in scores_by_variant.items():
+            for i, value in enumerate(scores * 25):
+                fw.record_metric(MetricObservation(
+                    experiment="e", variant=variant, user_id=f"{variant}-{i}", metric_name="x", value=value,
+                ))
         sig = fw.significance("e", "c", "t")
+        assert sig["significant"] is True
         assert sig["z_score"] > 5.0  # 强显著
 
     def test_score_normalization(self):
