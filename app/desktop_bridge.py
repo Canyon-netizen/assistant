@@ -36,11 +36,14 @@ from __future__ import annotations
 
 import sys
 import webbrowser
+from os.path import splitext
 from typing import Any, Dict
 from urllib.parse import urlparse
 
 # 只放行这两个 scheme。其余（含 file:// / javascript: / 自定义 scheme）拒绝。
 _ALLOWED_SCHEMES = ("http", "https")
+_MAX_FILENAME_CHARS = 120
+_MAX_FILENAME_BYTES = 255
 
 
 class DesktopBridge:
@@ -140,6 +143,17 @@ def _safe_basename(filename: str) -> str:
     s = s.replace("\\", "/").split("/")[-1]
     s = "".join(c for c in s if c.isprintable() and c not in '/:*?"<>|')
     s = s.strip(". ")          # 前导的 ".." 会让上层的 join 逃出目录
-    if not s:
-        return ""
-    return s[:120] or ""
+    if len(s) <= _MAX_FILENAME_CHARS and len(s.encode("utf-8")) <= _MAX_FILENAME_BYTES:
+        return s
+
+    stem, suffix = splitext(s)
+    stem_chars = _MAX_FILENAME_CHARS - len(suffix)
+    stem_bytes = _MAX_FILENAME_BYTES - len(suffix.encode("utf-8"))
+    # 至少为文件名保留一个完整字符。过长的后缀和正文一起截断。
+    if stem_chars <= 0 or stem_bytes < len(stem[0].encode("utf-8")):
+        stem, suffix = s, ""
+        stem_chars, stem_bytes = _MAX_FILENAME_CHARS, _MAX_FILENAME_BYTES
+
+    # 字节边界可能切断多字节字符，丢掉末尾不完整的字符。
+    prefix = stem[:stem_chars].encode("utf-8")[:stem_bytes].decode("utf-8", errors="ignore")
+    return prefix.rstrip(". ") + suffix
