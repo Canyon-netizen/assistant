@@ -31,6 +31,22 @@ describe('workbench paper search', () => {
     ])
   })
 
+  it.each(['metadata', 'body', 'both'])('preserves English expansion reported by %s search', async (source) => {
+    const fetcher: Fetcher = async (input) => {
+      const metadata = scopeOf(input) === 'metadata'
+      const expanded = source === 'both' || source === (metadata ? 'metadata' : 'body')
+      return Response.json({
+        status: 'ok',
+        papers: [{ id: metadata ? 'title-only' : 'body-only', title: 'Data leakage' }],
+        zh_bridge: expanded ? '数据泄漏' : null,
+      })
+    }
+
+    const result = await fetchPapers(fetcher, '数据泄漏')
+
+    expect(result.zh_bridge).toBe('数据泄漏')
+  })
+
   it('requests only the original list for a blank query', async () => {
     const fetcher = vi.fn<Fetcher>(async () => response('latest'))
 

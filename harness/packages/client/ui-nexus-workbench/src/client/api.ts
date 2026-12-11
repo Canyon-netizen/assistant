@@ -124,7 +124,7 @@ export interface PaperListFilters {
  * @param query The user's keyword query.
  * @param limit The maximum number of papers to return.
  * @param filters Exact body grade and backend-local intake day.
- * @returns The matching papers and available filter counts.
+ * @returns The matching papers, available filter counts, and reported English query expansion.
  */
 export async function fetchPapers(
   fetcher: Fetcher = fetch,
@@ -178,6 +178,8 @@ export async function fetchPapers(
   const fullText = results[1].status === 'fulfilled' ? results[1].value : undefined
   const facets = fullText?.facets
   const hitSummary = fullText?.degraded ? undefined : fullText?.hit_summary
+  const bridgeNotes = new Set(results.flatMap(result =>
+    result.status === 'fulfilled' && result.value.zh_bridge ? [result.value.zh_bridge] : []))
   return {
     status: 'ok',
     degraded,
@@ -185,6 +187,7 @@ export async function fetchPapers(
     count: matched.size,
     ...(facets ? { facets } : {}),
     ...(hitSummary ? { hit_summary: hitSummary } : {}),
+    ...(bridgeNotes.size > 0 ? { zh_bridge: [...bridgeNotes].join('、') } : {}),
   }
 }
 
