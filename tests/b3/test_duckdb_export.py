@@ -47,6 +47,110 @@ def test_output_path_outside_allowed_roots(source, output_dir):
         duckdb_export.run("SELECT * FROM data", str(source), str(output_dir.parent / "out.parquet"))
 
 
+@pytest.mark.parametrize("create_root", [False, True])
+def test_output_path_equal_to_allowed_root_is_rejected(source, output_dir, create_root):
+    pytest.importorskip("duckdb")
+    if create_root:
+        output_dir.mkdir()
+    before_parent_entries = set(output_dir.parent.iterdir())
+
+    with pytest.raises(PermissionError):
+        duckdb_export.run("SELECT * FROM data", str(source), str(output_dir), overwrite=True)
+
+    assert set(output_dir.parent.iterdir()) == before_parent_entries
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_output_path_existing_subdir_inside_allowed_root_is_rejected(source, output_dir, overwrite):
+    pytest.importorskip("duckdb")
+    existing_subdir = output_dir / "nested_dir"
+    existing_subdir.mkdir(parents=True)
+    before_entries = set(output_dir.iterdir())
+
+    with pytest.raises(IsADirectoryError):
+        duckdb_export.run("SELECT * FROM data", str(source), str(existing_subdir), overwrite=overwrite)
+
+    assert set(output_dir.iterdir()) == before_entries
+    assert list(existing_subdir.iterdir()) == []
+
+
+def test_export_rejects_parenthesis_breakout_injection(source, output_dir, tmp_path):
+    pytest.importorskip("duckdb")
+    evil = tmp_path / "evil_breakout.csv"
+    malicious = f"SELECT 1) TO '{evil}' --"
+
+    with pytest.raises((PermissionError, ValueError)):
+        duckdb_export.run(malicious, str(source), str(output_dir / "out.csv"), format="csv")
+
+    assert not evil.exists()
+    assert not output_dir.exists()
+
+
+def test_export_rejects_multistatement_copy_injection(source, output_dir, tmp_path):
+    pytest.importorskip("duckdb")
+    evil = tmp_path / "evil_multi.csv"
+    malicious = f"SELECT 1; COPY (SELECT 1) TO '{evil}'"
+
+    with pytest.raises(PermissionError):
+        duckdb_export.run(malicious, str(source), str(output_dir / "out.csv"), format="csv")
+
+    assert not evil.exists()
+    assert not output_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "query_template",
+    [
+        "COPY (SELECT 1) TO '{evil}'",
+        "ATTACH '{evil}' AS evil_db",
+        "PRAGMA database_list",
+        "SET memory_limit='128MB'",
+        "INSTALL httpfs",
+        "LOAD httpfs",
+        "CREATE TABLE evil_tbl (id INT)",
+        "DROP VIEW data",
+        "INSERT INTO data VALUES (9, 'x', 0)",
+        "UPDATE data SET name='x'",
+        "DELETE FROM data",
+        "EXPLAIN SELECT * FROM data",
+        "EXPLAIN ANALYZE COPY (SELECT 1) TO '{evil}'",
+    ],
+)
+def test_export_rejects_non_select_statements(source, output_dir, tmp_path, query_template):
+    pytest.importorskip("duckdb")
+    evil = tmp_path / "evil_stmt.out"
+    malicious = query_template.format(evil=evil)
+
+    with pytest.raises(PermissionError):
+        duckdb_export.run(malicious, str(source), str(output_dir / "out.csv"), format="csv")
+
+    assert not evil.exists()
+    assert not output_dir.exists()
+
+
+@pytest.mark.parametrize("empty_query", ["", "   ", ";;;", "-- comment only"])
+def test_export_rejects_empty_or_comment_only_queries(source, output_dir, empty_query):
+    pytest.importorskip("duckdb")
+    with pytest.raises(ValueError):
+        duckdb_export.run(empty_query, str(source), str(output_dir / "out.csv"), format="csv")
+    assert not output_dir.exists()
+
+
+def test_export_filename_with_sql_payload_never_enters_copy_sql(source, output_dir, tmp_path):
+    pytest.importorskip("duckdb")
+    evil = tmp_path / "evil_name.csv"
+    tricky_output = output_dir / f"a'); COPY (SELECT 1) TO '{evil.name}'; --.csv"
+    result = duckdb_export.run(
+        "SELECT id, name FROM data WHERE id = 1;",
+        str(source), str(tricky_output), format="csv",
+    )
+
+    assert result["rows_written"] == 1
+    assert tricky_output.exists()
+    assert not evil.exists()
+    assert list(output_dir.iterdir()) == [tricky_output]
+
+
 @pytest.mark.parametrize("format", ["csv", "json", "parquet"])
 def test_export_round_trip(source, output_dir, format):
     pytest.importorskip("duckdb")

@@ -38,6 +38,39 @@ def _register_source(con, view: str, path: str) -> None:
     con.table_function(_reader(path), [path]).create_view(view)
 
 
+def _validate_select_query(con, query: str, *, allow_explain: bool = False) -> str:
+    """校验并返回单条只读 SELECT 语句（fail-closed）。
+
+    默认严格仅放行单条 ``SELECT``；``duckdb_query`` 与 ``duckdb_export`` 均保持
+    ``allow_explain=False``，避免 DuckDB ``EXPLAIN ANALYZE COPY ...`` 产生写盘副作用。
+    """
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query 必须是非空 SQL 字符串")
+
+    try:
+        statements = con.extract_statements(query)
+    except duckdb.Error as exc:
+        raise ValueError(f"无法解析 SQL 语句: {exc}") from exc
+
+    if not statements:
+        raise ValueError("query 不包含可执行的 SQL 语句")
+    if len(statements) != 1:
+        raise PermissionError(f"只允许执行单条只读语句，收到 {len(statements)} 条语句")
+
+    allowed_types = {duckdb.StatementType.SELECT}
+    if allow_explain:
+        allowed_types.add(duckdb.StatementType.EXPLAIN)
+
+    stmt_type = statements[0].type
+    if stmt_type not in allowed_types:
+        raise PermissionError(f"只允许只读 SELECT 语句，拒绝执行 {stmt_type.name} 语句")
+
+    clean_query = query.strip()
+    while clean_query.endswith(";"):
+        clean_query = clean_query[:-1].rstrip()
+    return clean_query
+
+
 def _unavailable_result(reason: str, hint: str) -> Dict[str, Any]:
     """没有 duckdb 时**如实说不可用**，一个数据行都不给。
 
@@ -90,13 +123,14 @@ def run(path: str, query: str, extra_paths: List[str] | None = None,
 
     con = duckdb.connect(database=":memory:")   # 纯内存，不落盘
     try:
+        clean_query = _validate_select_query(con, query)
         source_rows: Dict[str, int] = {}
         for i, src in enumerate(sources):
             view = "data" if i == 0 else f"data{i + 1}"
             _register_source(con, view, src)
             source_rows[view] = con.execute(f"SELECT COUNT(*) FROM {view}").fetchone()[0]
 
-        cur = con.execute(query)
+        cur = con.execute(clean_query)
         columns = [d[0] for d in (cur.description or [])]
         rows = cur.fetchmany(max_rows + 1)
     finally:

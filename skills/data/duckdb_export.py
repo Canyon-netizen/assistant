@@ -15,22 +15,26 @@ try:
 except ImportError:
     HAS_DUCKDB = False
 
-from skills.data.duckdb_query import _register_source
+from skills.data.duckdb_query import _register_source, _validate_select_query
 
 ALLOWED_ROOTS = (Path.home() / "data", Path.cwd() / "data", Path.cwd() / "out")
+_EXPORT_VIEW = "_export_result"
 _COPY_OPTS = {"parquet": "(FORMAT PARQUET, COMPRESSION ZSTD)",
               "csv": "(FORMAT CSV, HEADER true)",
               "json": "(FORMAT JSON)"}
 
 
 def _guard_out_path(out_path: str, overwrite: bool) -> Path:
-    """输出路径必须落在白名单目录里，且默认不覆盖。"""
+    """输出路径必须严格落在白名单目录内、不能是目录，且默认不覆盖。"""
+    if not isinstance(out_path, str) or not out_path.strip():
+        raise ValueError("out_path 必须是非空路径字符串")
     out = Path(out_path).expanduser().resolve()
-    if not any(out.is_relative_to(root.resolve()) for root in ALLOWED_ROOTS):
-        raise PermissionError(f"输出目录不在白名单内: {out.parent}（允许: {ALLOWED_ROOTS}）")
+    if not any(out != root.resolve() and out.is_relative_to(root.resolve()) for root in ALLOWED_ROOTS):
+        raise PermissionError(f"输出路径必须严格位于白名单目录内: {out}（允许根目录: {ALLOWED_ROOTS}）")
+    if out.is_dir():
+        raise IsADirectoryError(f"输出路径是已存在的目录，必须指向文件: {out}")
     if out.exists() and not overwrite:
         raise FileExistsError(f"{out} 已存在；需要覆盖请显式传 overwrite=true")
-    out.parent.mkdir(parents=True, exist_ok=True)
     return out
 
 
@@ -51,17 +55,19 @@ def run(query: str, path: str, out_path: str, extra_paths: List[str] | None = No
     t0 = time.perf_counter()
     con = duckdb.connect(database=":memory:")
     try:
+        clean_query = _validate_select_query(con, query)
         for i, src in enumerate([path] + list(extra_paths or [])):
             view = "data" if i == 0 else f"data{i + 1}"
             _register_source(con, view, src)
 
-        query = query.strip().removesuffix(";")
+        con.sql(clean_query).create_view(_EXPORT_VIEW, replace=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=out.parent) as directory:
-            staged = Path(directory) / out.name
-            # 兼容仅接受字符串字面量的旧版 DuckDB。
+            staged = Path(directory) / f"staged.{format}"
+            # 兼容仅接受字符串字面量的旧版 DuckDB；使用固定视图与安全暂存文件名，避免用户查询/文件名拼入 COPY。
             destination = str(staged).replace("'", "''")
             rows_written = con.execute(
-                f"COPY ({query}) TO '{destination}' {_COPY_OPTS[format]}"
+                f"COPY (SELECT * FROM {_EXPORT_VIEW}) TO '{destination}' {_COPY_OPTS[format]}"
             ).fetchone()[0]
             size = staged.stat().st_size
             if overwrite:
