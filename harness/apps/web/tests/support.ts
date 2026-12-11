@@ -13,6 +13,15 @@ export const DIST_INDEX = fileURLToPath(new URL('../dist/index.html', import.met
 
 export const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 
+/** Keeps keyless provider and Goal fixtures independent of installed CLI accounts and local research services. */
+export const ISOLATED_PROVIDER_REPLAY_OVERLAY = fileURLToPath(new URL('./isolated-provider-replay.overlay.yml', import.meta.url))
+
+/** Keep credential-onboarding scenarios on the shipped DeepSeek Messages route. */
+export const KEYLESS_DEEPSEEK_ONBOARDING_OVERLAYS = [
+  ISOLATED_PROVIDER_REPLAY_OVERLAY,
+  fileURLToPath(new URL('./fixtures/onboarding-no-cli.patch.yml', import.meta.url)),
+] as const
+
 /** A visible control, including controls that declare no native window region. */
 interface WindowControlBox extends Omit<RegionRect, 'draggable'> {
   /** Sample points where the browser hit test reaches this control or its content. */
@@ -152,6 +161,18 @@ export const WEB_FIXTURE_TIME = Date.parse('2026-01-15T12:00:00+08:00')
  * so Vitest's 1-second `expect.poll` default expires first.
  */
 export const PLUGIN_TOGGLE_SETTLE_MS = 10_000
+
+/**
+ * Wait for a Host font-size change to reach the document through Web settings.
+ * @param page Browser displaying the setting.
+ * @param expected CSS size, including the unit.
+ */
+export async function waitForContentFontSize(page: Page, expected: string): Promise<void> {
+  await expect.poll(
+    () => page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size')),
+    { timeout: 5_000 },
+  ).toBe(expected)
+}
 
 /**
  * Pin the Host clock to the shared fixture day for one scenario suite.

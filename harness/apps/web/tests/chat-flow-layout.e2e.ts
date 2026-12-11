@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, type Page } from 'playwright'
 import { expect, it, onTestFinished } from 'vitest'
 import { launchWebScaffold, seedSession, selectedSessionFixture, watchConsole } from './scaffold.ts'
-import { newEnglishPage } from './support.ts'
+import { newEnglishPage, waitForContentFontSize } from './support.ts'
 
 it.each(['turn-tail-actions', 'goal-multi-turn-actions', 'present'] as const)(
   'preserves process and answer spacing in cold %s history', async (scenario) => {
@@ -37,8 +37,7 @@ it.each(['turn-tail-actions', 'goal-multi-turn-actions', 'present'] as const)(
       await process.click()
       for (const fontSize of [10, 14, 22]) {
         await scaffold.ctx.settings.update('ui-theme', { fontSize })
-        await expect.poll(() => page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size')))
-          .toBe(`${String(fontSize)}px`)
+        await waitForContentFontSize(page, `${String(fontSize)}px`)
         const group = page.locator('[data-process-activity]:visible').first()
         expect(await process.evaluate(element => element.getBoundingClientRect().top))
           .toBe(await trigger.evaluate(element => element.getBoundingClientRect().bottom) + 16)

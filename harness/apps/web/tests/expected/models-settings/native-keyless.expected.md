@@ -69,3 +69,7 @@
       - button "高级设置"
     - button "取消"
     - button "保存"
+  - region "本机 CLI 模型接入（免 API Key）":
+    - heading "本机 CLI 模型接入（免 API Key）" [level=3]
+    - text: CLI + API + DeepSeek 登录三轨并存
+    - paragraph: 可在对话左下角模型选择器中直接切换 codex-cli / minimax-cli；也可在上方通过「添加模型提供商」接入 API Key，或在「账号」页登录 DeepSeek 官网账号。
