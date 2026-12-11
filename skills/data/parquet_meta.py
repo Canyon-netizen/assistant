@@ -1,11 +1,17 @@
 """parquet_meta skill — 只读 footer 的 parquet 体检。"""
 from __future__ import annotations
 
+from contextlib import closing
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
 SKILL_NAME = "parquet_meta"
 SKILL_VERSION = "1.0.0"
+
+_MAX_FILES = 1000
+_MAX_REPORTED_ROW_GROUPS = 100
+_PARQUET_SUFFIXES = {".parquet", ".pq"}
 
 try:
     import pyarrow.parquet as pq
@@ -15,102 +21,126 @@ except ImportError:
 
 
 def _collect_files(path: Path) -> List[Path]:
-    """支持单文件或目录（含 hive 分区子目录）。"""
+    """支持单文件或分区目录。"""
     if path.is_file():
-        if path.suffix.lower() not in (".parquet", ".pq"):
+        if path.suffix.lower() not in _PARQUET_SUFFIXES:
             raise ValueError(f"不是 parquet 文件: {path}")
         return [path]
     if path.is_dir():
-        files = sorted(path.rglob("*.parquet"))
+        files = sorted(
+            file for file in path.rglob("*")
+            if file.suffix.lower() in _PARQUET_SUFFIXES and file.is_file()
+        )
         if not files:
-            raise FileNotFoundError(f"{path} 下没有 .parquet 文件")
+            raise FileNotFoundError(f"{path} 下没有 .parquet 或 .pq 文件")
         return files
     raise FileNotFoundError(f"路径不存在: {path}")
 
 
-def _mock_result() -> Dict[str, Any]:
-    """当没有 pyarrow 时返回 mock 数据。"""
-    return {
-        "file_count": 1,
-        "total_rows": 1000,
-        "total_bytes": 102400,
-        "created_by": "pyarrow-build",
-        "columns": [
-            {
-                "name": "id",
-                "logical_type": "int64",
-                "nullable": False,
-                "min": "1",
-                "max": "1000",
-                "null_count": 0,
-                "compression": "ZSTD",
-            },
-            {
-                "name": "name",
-                "logical_type": "string",
-                "nullable": True,
-                "min": "a",
-                "max": "z",
-                "null_count": 10,
-                "compression": "ZSTD",
-            },
-        ],
-        "row_groups": [
-            {"index": 0, "rows": 1000, "bytes": 102400},
-        ],
-        "_warning": "pyarrow not installed, returning mock data",
-    }
+@dataclass
+class _ColumnMetadata:
+    name: str
+    logical_type: str
+    nullable: bool
+    compressions: set[str] = field(default_factory=set)
+    null_count: int | None = 0
+    minimum: Any = None
+    maximum: Any = None
+    bounds_available: bool = True
+
+    @classmethod
+    def from_schema(cls, column: pq.ColumnSchema) -> _ColumnMetadata:
+        logical = column.logical_type
+        return cls(
+            name=column.path,
+            logical_type=column.physical_type if logical.type == "NONE" else str(logical),
+            nullable=column.max_definition_level > 0,
+        )
+
+    def add_chunk(self, chunk: pq.ColumnChunkMetaData, include_stats: bool) -> None:
+        self.compressions.add(chunk.compression)
+        if not include_stats or chunk.num_values == 0:
+            return
+        stats = chunk.statistics
+        if stats is None:
+            self.null_count = None
+            self.bounds_available = False
+            return
+
+        if self.null_count is not None:
+            count = stats.null_count
+            self.null_count = None if count is None else self.null_count + count
+
+        if not self.bounds_available or stats.num_values == 0:
+            return
+        if not stats.has_min_max:
+            self.bounds_available = False
+            return
+        minimum, maximum = stats.min, stats.max
+        if self.minimum is None or minimum < self.minimum:
+            self.minimum = minimum
+        if self.maximum is None or maximum > self.maximum:
+            self.maximum = maximum
+
+    def as_dict(self, include_stats: bool) -> Dict[str, Any]:
+        compression = "mixed" if len(self.compressions) > 1 else next(iter(self.compressions), None)
+        return {
+            "name": self.name,
+            "logical_type": self.logical_type,
+            "nullable": self.nullable,
+            "compression": compression,
+            "null_count": self.null_count if include_stats else None,
+            "min": str(self.minimum) if self.bounds_available and self.minimum is not None else None,
+            "max": str(self.maximum) if self.bounds_available and self.maximum is not None else None,
+        }
 
 
 def run(path: str, include_stats: bool = True) -> Dict[str, Any]:
-    """读取 parquet 元数据（不扫数据）。"""
+    """从 Parquet footer 汇总已检查文件的模式、行组和统计。"""
     if not HAS_PYARROW:
-        # 优雅降级
-        return _mock_result()
+        raise RuntimeError("无法读取 Parquet 元数据：需要安装 pyarrow")
 
     files = _collect_files(Path(path).expanduser().resolve())
-
-    total_rows = total_bytes = 0
-    columns: List[Dict[str, Any]] = []
+    inspected = files[:_MAX_FILES]
+    total_rows = total_bytes = row_group_count = 0
+    schema = None
+    columns: List[_ColumnMetadata] = []
     row_groups: List[Dict[str, Any]] = []
     created_by = ""
 
-    for f in files[:1000]:                     # 上限 1000 个文件，避免超长输出
-        pf = pq.ParquetFile(f)
-        md = pf.metadata
-        total_rows += md.num_rows
-        total_bytes += f.stat().st_size
-        created_by = created_by or (md.created_by or "")
+    for file in inspected:
+        with closing(pq.ParquetFile(file)) as parquet:
+            metadata = parquet.metadata
+            if schema is None:
+                schema = parquet.schema
+                columns = [_ColumnMetadata.from_schema(schema.column(i)) for i in range(metadata.num_columns)]
+            elif not schema.equals(parquet.schema):
+                raise ValueError(f"Parquet 文件列模式不一致：{file}")
 
-        for i in range(md.num_row_groups):
-            rg = md.row_group(i)
-            row_groups.append({"index": i, "rows": rg.num_rows, "bytes": rg.total_byte_size})
+            total_rows += metadata.num_rows
+            total_bytes += file.stat().st_size
+            created_by = created_by or (metadata.created_by or "")
+            for index in range(metadata.num_row_groups):
+                group = metadata.row_group(index)
+                if len(row_groups) < _MAX_REPORTED_ROW_GROUPS:
+                    row_groups.append({"index": row_group_count, "rows": group.num_rows, "bytes": group.total_byte_size})
+                row_group_count += 1
+                for column_index, column in enumerate(columns):
+                    column.add_chunk(group.column(column_index), include_stats)
 
-        if not columns:                        # schema 用第一个文件代表
-            for col_i in range(md.num_columns):
-                col = md.row_group(0).column(col_i)
-                entry: Dict[str, Any] = {
-                    "name": col.path_in_schema,
-                    "logical_type": str(col.logical_type.type) if col.logical_type else str(col.physical_type),
-                    "nullable": True,
-                    "compression": col.compression,
-                    "null_count": None, "min": None, "max": None,
-                }
-                if include_stats and col.statistics is not None:
-                    st = col.statistics
-                    entry["null_count"] = st.null_count
-                    if st.has_min_max:
-                        entry["min"], entry["max"] = str(st.min), str(st.max)
-                columns.append(entry)
-
-    return {
+    result = {
         "file_count": len(files),
+        "files_inspected": len(inspected),
         "total_rows": total_rows,
         "total_bytes": total_bytes,
         "created_by": created_by,
-        "columns": columns,
-        "row_groups": row_groups[:100],        # 只回前 100 个行组
+        "columns": [column.as_dict(include_stats) for column in columns],
+        "row_group_count": row_group_count,
+        "row_groups": row_groups,
     }
+    if len(inspected) < len(files):
+        result["_warning"] = f"已检查 {len(inspected)}/{len(files)} 个文件，统计仅覆盖已检查的文件"
+    return result
 
 
 def to_dict(self) -> Dict[str, Any]:
@@ -151,7 +181,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=f"{SKILL_NAME} v{SKILL_VERSION}")
     parser.add_argument("--path", required=True, help="Parquet file or directory path")
-    parser.add_argument("--include-stats", action="store_true", default=True, help="Include statistics")
+    parser.add_argument("--include-stats", action=argparse.BooleanOptionalAction, default=True, help="Include statistics")
     args = parser.parse_args()
 
     result = run(args.path, args.include_stats)

@@ -21,9 +21,11 @@ input_schema:
 output_schema:
   type: object
   properties:
-    file_count: { type: integer }
-    total_rows: { type: integer }
-    total_bytes: { type: integer }
+    file_count: { type: integer, description: 匹配的文件数 }
+    files_inspected: { type: integer, description: 已读取 footer 的文件数，最多 1000 }
+    total_rows: { type: integer, description: 已检查文件的行数 }
+    total_bytes: { type: integer, description: 已检查文件的字节数 }
+    _warning: { type: string, description: 仅检查了部分匹配文件时的说明 }
     created_by: { type: string }
     columns:
       type: array
@@ -35,10 +37,12 @@ output_schema:
           nullable: { type: boolean }
           min: { type: [string, number, "null"] }
           max: { type: [string, number, "null"] }
-          null_count: { type: integer }
-          compression: { type: string }
+          null_count: { type: [integer, "null"] }
+          compression: { type: [string, "null"], description: 不同的编解码器记为 mixed }
+    row_group_count: { type: integer, description: 已检查文件的行组总数 }
     row_groups:
       type: array
+      description: 前 100 个行组
       items:
         type: object
         properties:
@@ -48,7 +52,7 @@ output_schema:
 
 failure_handling:
   retry_count: 0
-  fallback: "目录里没有 parquet 时抛 FileNotFoundError 并列出发现的文件类型"
+  fallback: "缺少 PyArrow、没有匹配文件或分区文件的列模式不同均返回错误。缺少 footer 统计时，对应字段为空。"
 
 cost_estimate:
   tokens_per_call: 0

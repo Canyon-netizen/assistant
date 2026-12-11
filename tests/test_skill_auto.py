@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import inspect
+import io
 import os
 import re
 import sqlite3
@@ -112,15 +113,23 @@ class _FakeHTTPResponse:
         return False
 
 
-def _fake_popen(*_args: Any, **_kwargs: Any) -> MagicMock:
-    """Popen 的替身：communicate() 必须真的返回二元组。"""
+def _fake_popen(*_args: Any, **kwargs: Any) -> MagicMock:
+    """按 Popen 的配置提供可关闭的管道和一致的退出状态。"""
+    text_mode = any(kwargs.get(name) for name in ("text", "universal_newlines", "encoding", "errors"))
+    stream_type = io.StringIO if text_mode else io.BytesIO
+    empty_output = "" if text_mode else b""
     proc = MagicMock()
-    proc.communicate.return_value = ("", "")
-    proc.returncode = 0
-    proc.pid = 0
-    proc.stdout = None
-    proc.stderr = None
+    proc.communicate.return_value = (empty_output, empty_output)
+    proc.returncode = proc.poll.return_value = proc.wait.return_value = 0
+    proc.pid = 2**31 - 1
+    for name in ("stdin", "stdout", "stderr"):
+        stream = stream_type() if kwargs.get(name) == subprocess.PIPE else None
+        setattr(proc, name, stream)
     return proc
+
+
+def _ignore_process_signal(*_args: Any, **_kwargs: Any) -> None:
+    """子进程已经被替换，清理信号也必须停留在测试边界。"""
 
 
 def _optional(name: str) -> Optional[ModuleType]:
@@ -149,6 +158,7 @@ def _build_patch_targets() -> Tuple[_PatchTarget, ...]:
          subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""), None),
         ("subprocess.Popen", subprocess, "Popen", None, _fake_popen),
         ("os.system", os, "system", None, None),
+        ("os.kill", os, "kill", None, _ignore_process_signal),
         # ── 原生库 / 外部数据边界（按需安装，装了就 patch） ──
         ("sqlite3.connect", sqlite3, "connect", None, None),
         ("pymupdf.open", _optional("pymupdf"), "open", None, None),
@@ -157,6 +167,8 @@ def _build_patch_targets() -> Tuple[_PatchTarget, ...]:
         ("transformers.AutoModel.from_pretrained", _optional("transformers"), "from_pretrained", None, None),
         ("torch.hub.load", _optional("torch").hub if _optional("torch") else None, "load", None, None),
     ]
+    if hasattr(os, "killpg"):
+        specs.append(("os.killpg", os, "killpg", None, _ignore_process_signal))
     targets = []
     for label, module, attr, return_value, new in specs:
         if module is None:
@@ -422,7 +434,7 @@ class TestSkillAutoDiscovery:
         assert has_run_function(module), f"{skill_name} 缺少 run 函数"
 
     @pytest.mark.parametrize("skill_name", SKILL_MODULES)
-    def test_skill_call_run(self, skill_name: str):
+    def test_skill_call_run(self, skill_name: str, tmp_path: Path):
         """测试 skill.run() 可调用：外部边界被 mock 掉，调用本身要么返回结构化结果，
         要么按 EXPECTED_INPUT_ERRORS 明确拒绝非法入参。
 
@@ -431,6 +443,15 @@ class TestSkillAutoDiscovery:
         module = import_skill_module(skill_name)
         run_func = module.run
         params = build_run_params(module, run_func)
+        if skill_name in {"parquet_meta", "parquet_ops"}:
+            pa = pytest.importorskip("pyarrow")
+            pq = pytest.importorskip("pyarrow.parquet")
+            source = tmp_path / "sample.parquet"
+            pq.write_table(pa.table({"id": [1]}), source)
+            params["path"] = str(source)
+        elif skill_name == "latex_render":
+            pytest.importorskip("matplotlib")
+            params.update(latex="x^2 + 1", engine="mathtext", out_dir=str(tmp_path))
 
         expected = EXPECTED_INPUT_ERRORS.get(skill_name)
         defect = KNOWN_SKILL_DEFECTS.get(skill_name)
@@ -459,6 +480,12 @@ class TestSkillAutoDiscovery:
             raise failure
 
         assert result is not None, f"{skill_name} run() 返回 None"
+        if skill_name in {"parquet_meta", "parquet_ops"}:
+            assert result["total_rows"] == 1
+        elif skill_name == "latex_render":
+            rendered = Path(result["path"])
+            assert rendered.parent == tmp_path
+            assert rendered.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
         assert not isinstance(result, MagicMock), f"{skill_name} run() 返回了未还原的 MagicMock"
         assert _result_is_structured(result), \
             f"{skill_name} run() 返回类型不支持: {type(result)}"
