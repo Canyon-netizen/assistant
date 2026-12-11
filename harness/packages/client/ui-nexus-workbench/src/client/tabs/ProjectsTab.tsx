@@ -19,10 +19,13 @@ import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
 import { loadResearchProjects, type PlanTarget } from '../project-plan-api.ts'
 import type { TopicEntry } from '../topic-api.ts'
 import { ProjectPlansPanel } from './ProjectPlansPanel.tsx'
+import type { OpenTaskReview } from '../task-review-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface ProjectsTabProps {
   readonly fetcher: Fetcher
+  readonly onReviewTask?: OpenTaskReview | undefined
+  readonly reviewRefresh?: number | undefined
   readonly taskFocus?: ProjectTaskFocus | null
   readonly onStartChat: (prompt: string) => void
   readonly onOpenReadingSession?: OpenProjectReadingSession | undefined
@@ -43,7 +46,7 @@ const DEFAULT_STAGES = [
   'framing',
 ] as const
 
-export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExplore, target, taskFocus, shelfChanges, t }: ProjectsTabProps) {
+export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExplore, target, taskFocus, shelfChanges, onReviewTask, reviewRefresh, t }: ProjectsTabProps) {
   const [projects, setProjects] = useState<readonly NexusResearchProjectItem[]>([])
   const [stages, setStages] = useState<readonly string[]>(DEFAULT_STAGES)
   const [title, setTitle] = useState('')
@@ -278,7 +281,8 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
             </div>
             {openTasks === proj.id && (
               <ProjectTasksPanel projectId={proj.id} fetcher={fetcher} showGpu={proj.stage === 'experiment'}
-                targetTaskId={taskFocus?.projectId === proj.id ? taskFocus.taskId : undefined} t={t} />
+                targetTaskId={taskFocus?.projectId === proj.id ? taskFocus.taskId : undefined}
+                onReviewTask={onReviewTask} reviewRefresh={reviewRefresh} t={t} />
             )}
             {openRuntime === proj.id && (
               <ProjectRuntimePanel key={proj.id} projectId={proj.id} fetcher={fetcher} t={t} />
@@ -316,7 +320,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
             )}
             {selected === proj.id && <ProjectPlansPanel projectId={proj.id}
               initialPlanId={target?.projectId === proj.id ? target.planId : undefined}
-              fetcher={fetcher} onExplore={onExplore} onProjectRevision={revision => {
+              fetcher={fetcher} onExplore={onExplore} onReviewTask={onReviewTask} reviewRefresh={reviewRefresh} onProjectRevision={revision => {
                 setProjects(current => current.map(project => project.id === proj.id ? { ...project, revision } : project))
               }} t={t} />}
           </article>

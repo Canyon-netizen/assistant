@@ -9,6 +9,7 @@ import {
 import { loadTopicReport, type TopicEntry, type TopicReport } from '../topic-api.ts'
 import { ProjectExperimentPanel } from './ProjectExperimentPanel.tsx'
 import { PilotProtocol } from './PilotProtocol.tsx'
+import { isReviewTaskId, type OpenTaskReview } from '../task-review-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
 type Labels = PropsLocale<'nexus.workbench'>
@@ -97,11 +98,12 @@ function DraftFields({ content, onChange, disabled, t }: Labels & {
   </>
 }
 
-function PlanTasks({ plan, fetcher, busy, change, t }: Labels & {
+function PlanTasks({ plan, fetcher, busy, change, onReviewTask, t }: Labels & {
   readonly plan: ProjectPlan
   readonly fetcher: Fetcher
   readonly busy: boolean
   readonly change: Change
+  readonly onReviewTask?: OpenTaskReview | undefined
 }) {
   return <section className={css.cardList} aria-label={t('plan.tasks')}>
     <h5 className={css.cardTitle}>{t('plan.tasks')}</h5>
@@ -121,6 +123,9 @@ function PlanTasks({ plan, fetcher, busy, change, t }: Labels & {
           date: new Date(item.task.due_at * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }),
         })}</span>
         {item.latest_run && <span className={css.meta}>{t('plan.latestRun', { status: item.latest_run.status })}</span>}
+        {onReviewTask && isReviewTaskId(item.task_id) && <div className={css.cardActions}>
+          <button type="button" className={css.btn} onClick={() => onReviewTask(item.task_id)}>{t('review.open')}</button>
+        </div>}
         {item.run_state === 'unavailable' && <span className={css.meta}>{t('plan.runUnavailable')}</span>}
       </> : <span className={css.meta}>{t(item.state === 'missing' ? 'plan.taskMissing' : 'plan.taskUnavailable')}</span>}
     </div>)}
@@ -194,7 +199,7 @@ function PilotOutcome({ plan, fetcher, busy, change, onExplore, t }: Labels & {
   </section>
 }
 
-function PlanDetails({ plan, fetcher, busy, onBusy, onExplore, onRefresh, onChange, t }: Labels & {
+function PlanDetails({ plan, fetcher, busy, onBusy, onExplore, onRefresh, onChange, onReviewTask, t }: Labels & {
   readonly plan: ProjectPlan
   readonly fetcher: Fetcher
   readonly busy: boolean
@@ -202,6 +207,7 @@ function PlanDetails({ plan, fetcher, busy, onBusy, onExplore, onRefresh, onChan
   readonly onExplore: Explore
   readonly onRefresh: () => void
   readonly onChange: (plan: ProjectPlan) => void
+  readonly onReviewTask?: OpenTaskReview | undefined
 }) {
   const [editing, setEditing] = useState<{ readonly content: PlanContent; readonly revision: number }>()
   const [failure, setFailure] = useState<'conflict' | 'save'>()
@@ -315,7 +321,7 @@ function PlanDetails({ plan, fetcher, busy, onBusy, onExplore, onRefresh, onChan
       </div>
     </form>}
     {plan.state === 'approved' && <>
-      <PlanTasks plan={plan} fetcher={fetcher} busy={busy} change={change} t={t} />
+      <PlanTasks plan={plan} fetcher={fetcher} busy={busy} change={change} onReviewTask={onReviewTask} t={t} />
       {source?.phase === 'pilot' && <ProjectExperimentPanel key={plan.id} projectId={plan.project_id} planId={plan.id}
         readOnly={plan.project_status !== 'active'} fetcher={fetcher} t={t} />}
       <PilotOutcome plan={plan} fetcher={fetcher} busy={busy} change={change} onExplore={onExplore} t={t} />
@@ -326,12 +332,14 @@ function PlanDetails({ plan, fetcher, busy, onBusy, onExplore, onRefresh, onChan
 interface PanelProps extends Labels {
   readonly fetcher: Fetcher
   readonly projectId: string
+  readonly onReviewTask?: OpenTaskReview | undefined
+  readonly reviewRefresh?: number | undefined
   readonly initialPlanId?: string | undefined
   readonly onExplore: Explore
   readonly onProjectRevision: (revision: number) => void
 }
 
-export function ProjectPlansPanel({ fetcher, projectId, initialPlanId, onExplore, onProjectRevision, t }: PanelProps) {
+export function ProjectPlansPanel({ fetcher, projectId, initialPlanId, onExplore, onProjectRevision, onReviewTask, reviewRefresh, t }: PanelProps) {
   const [plans, setPlans] = useState<readonly ProjectPlan[]>([])
   const [selected, setSelected] = useState(initialPlanId)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
@@ -351,7 +359,7 @@ export function ProjectPlansPanel({ fetcher, projectId, initialPlanId, onExplore
       if (!controller.signal.aborted) setStatus('failed')
     })
     return () => { controller.abort() }
-  }, [fetcher, projectId, refresh])
+  }, [fetcher, projectId, refresh, reviewRefresh])
 
   const reload = (): void => setRefresh(value => value + 1)
   return <section className={css.cardList} aria-label={t('plan.title')}>
@@ -378,7 +386,7 @@ export function ProjectPlansPanel({ fetcher, projectId, initialPlanId, onExplore
       </button>}
     </>}
     {current && <PlanDetails key={current.id} plan={current} fetcher={fetcher} onRefresh={reload} onExplore={onExplore}
-      busy={saving || status === 'loading'} onBusy={setSaving}
+      busy={saving || status === 'loading'} onBusy={setSaving} onReviewTask={onReviewTask}
       onChange={plan => {
         setPlans(previous => previous.map(item => item.id === plan.id ? plan : item))
         onProjectRevision(plan.project_revision)

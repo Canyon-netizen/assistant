@@ -180,6 +180,10 @@ const SAFE_TOPIC_HANDOFF_PATH = /^\/discovery\/topic-explorations\/[a-f0-9]{32}\
 const SAFE_FEISHU_QR_POLL_PATH = /^\/im-bot\/feishu\/qr-setup\/poll\/([A-Za-z0-9_-]{6,128})$/
 const SAFE_IM_CONNECTOR_CTRL_PATH = /^\/im-bot\/connectors\/(feishu|telegram|wecom)\/(start|stop)$/
 const SAFE_RESEARCH_TASK_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}$/
+const SAFE_RESEARCH_TASK_RUNS_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}\/runs$/
+const SAFE_RESEARCH_TASK_REVIEWS_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}\/reviews$/
+const SAFE_RESEARCH_TASK_REVIEW_PREPARE_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}\/reviews\/prepare$/
+const SAFE_RESEARCH_TASK_REVIEW_RECEIPT_PATH = /^\/proactive\/task-reminders\/[a-f0-9]{32}\/reviews\/requests\/[a-f0-9]{32}$/
 const SAFE_TODO_REC_ACTION_PATH = /^\/daily-todos\/recommendations\/([A-Za-z0-9_.:-]{1,128})\/(accept|dismiss)$/
 const SAFE_SCHEDULED_ID_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})$/
 const SAFE_SCHEDULED_RUN_PATH = /^\/scheduled-tasks\/([A-Za-z0-9_.:-]{1,128})\/run$/
@@ -286,6 +290,10 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
   const normalized = decoded.startsWith('/') ? decoded : `/${decoded}`
   const isKnownGet =
     ALLOWED_GET_EXACT.has(normalized) ||
+    SAFE_RESEARCH_TASK_PATH.test(normalized) ||
+    SAFE_RESEARCH_TASK_RUNS_PATH.test(normalized) ||
+    SAFE_RESEARCH_TASK_REVIEWS_PATH.test(normalized) ||
+    SAFE_RESEARCH_TASK_REVIEW_RECEIPT_PATH.test(normalized) ||
     SAFE_PAPER_ID_PATH.test(normalized) ||
     SAFE_PAPER_DIGEST_PATH.test(normalized) ||
     SAFE_MANUSCRIPT_ID_PATH.test(normalized) ||
@@ -323,6 +331,8 @@ export function resolveAllowedBackendPath(method: string, subPath: string): Path
     SAFE_FORMAT_TEMPLATE_ID_PATH.test(normalized)
   const isKnownPost =
     ALLOWED_POST_EXACT.has(normalized) ||
+    SAFE_RESEARCH_TASK_REVIEWS_PATH.test(normalized) ||
+    SAFE_RESEARCH_TASK_REVIEW_PREPARE_PATH.test(normalized) ||
     SAFE_TOPIC_CANCEL_PATH.test(normalized) ||
     SAFE_TOPIC_HANDOFF_PATH.test(normalized) ||
     SAFE_PLAN_LIST_PATH.test(normalized) ||

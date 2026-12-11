@@ -62,6 +62,8 @@ import { ProjectsTab } from './tabs/ProjectsTab.tsx'
 import { ResearchRadarTab } from './tabs/ResearchRadarTab.tsx'
 import { StudioTab } from './tabs/StudioTab.tsx'
 import type { ManuscriptDraft } from './tabs/manuscript-draft.ts'
+import { TaskReviewPanel } from './TaskReviewPanel.tsx'
+import { clearReviewPreparation, emptyReviewDraft, isReviewTaskId, type ReviewDraft } from './task-review-api.ts'
 import css from './NexusWorkbenchPage.module.css'
 
 export interface NexusWorkbenchInjected {
@@ -155,6 +157,28 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const [projectsMounted, setProjectsMounted] = useState(false)
   const [exploration, setExploration] = useState<{ readonly entry: TopicEntry; readonly version: number }>()
   const [projectNavigation, setProjectNavigation] = useState<ProjectNavigation>()
+  const [reviewTaskId, setReviewTaskId] = useState<string>()
+  const [reviewDrafts, setReviewDrafts] = useState<Readonly<Record<string, ReviewDraft>>>({})
+  const [reviewRefresh, setReviewRefresh] = useState(0)
+  const reviewBusy = useRef(false)
+  const reviewOpener = useRef<HTMLElement>(null)
+
+  function updateReview(taskId: string, patch: Partial<ReviewDraft>): void {
+    setReviewDrafts(current => ({ ...current, [taskId]: { ...(current[taskId] ?? emptyReviewDraft), ...patch } }))
+  }
+
+  function openReview(taskId: string, runId?: string): void {
+    if (reviewBusy.current || !isReviewTaskId(taskId)) return
+    if (document.activeElement instanceof HTMLElement) reviewOpener.current = document.activeElement
+    if (runId) {
+      setReviewDrafts(current => {
+        const draft = current[taskId] ?? emptyReviewDraft
+        if (draft.pending || draft.runId === runId) return current
+        return { ...current, [taskId]: { ...draft, ...clearReviewPreparation, runId } }
+      })
+    }
+    setReviewTaskId(taskId)
+  }
   const [shelfChanges, setShelfChanges] = useState<Readonly<Record<string, number>>>({})
   const [supportOpen, setSupportOpen] = useState(false)
   const [bridgeStatus, setBridgeStatus] = useState<NexusBridgeStatus | null>(null)
@@ -637,7 +661,18 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
           ))}
         </nav>
 
-        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t} onOpenProject={(projectId, taskId) => {
+        {reviewTaskId && <TaskReviewPanel key={reviewTaskId} taskId={reviewTaskId} fetcher={fetcher} t={t}
+          draft={reviewDrafts[reviewTaskId] ?? emptyReviewDraft}
+          onChange={patch => updateReview(reviewTaskId, patch)}
+          onBusy={busy => { reviewBusy.current = busy }}
+          onClose={() => {
+            setReviewTaskId(undefined)
+            reviewOpener.current?.focus()
+          }}
+          onSaved={() => setReviewRefresh(value => value + 1)} />}
+
+        {tab === 'home' && <HomeTasksTab fetcher={fetcher} t={t}
+          onReviewTask={openReview} reviewRefresh={reviewRefresh} onOpenProject={(projectId, taskId) => {
           setProjectNavigation(previous => ({
             kind: 'task', focus: { projectId, taskId }, version: (previous?.version ?? 0) + 1,
           }))
@@ -650,7 +685,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
             onExplore={openExploration}
             target={projectNavigation?.kind === 'plan' ? projectNavigation.target : undefined}
             taskFocus={projectNavigation?.kind === 'task' ? projectNavigation.focus : null}
-            shelfChanges={shelfChanges} t={t} />
+            shelfChanges={shelfChanges} onReviewTask={openReview} reviewRefresh={reviewRefresh} t={t} />
         </div>}
 
         {tab === 'ideas' && <IdeasTab fetcher={fetcher} onStartChat={onStartChat} onExplore={openExploration} t={t} />}
@@ -671,7 +706,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
           />
         )}
 
-        {tab === 'orchestration' && <OrchestrationTab fetcher={fetcher} t={t} />}
+        {tab === 'orchestration' && <OrchestrationTab fetcher={fetcher} onReviewTask={openReview} t={t} />}
 
         {tab === 'assets' && <AssetsTab fetcher={fetcher} onStartChat={onStartChat} t={t} />}
 
