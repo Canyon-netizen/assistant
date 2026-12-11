@@ -86,6 +86,9 @@ class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
     _ports = {"http": 80, "https": 443}
     _auth_headers = {"authorization", "x-api-key"}
 
+    # Python 3.10 的 urllib 没有注册 HTTP 308。
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_307
+
     def _origin(self, url):
         parts = urlsplit(url)
         scheme = parts.scheme.lower()
@@ -97,7 +100,8 @@ class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
         if target[0] not in self._ports:
             raise urllib.error.HTTPError(req.full_url, code, "探测重定向仅支持 HTTP(S)", headers, fp)
 
-        if code in (307, 308) and req.get_method() == "POST":
+        method = req.get_method()
+        if code in (307, 308) and method == "POST":
             # urllib 默认拒绝重定向 POST，探测使用可重发的 JSON 字节串。
             redirected = urllib.request.Request(
                 newurl, data=req.data, method="POST",
@@ -106,7 +110,9 @@ class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
                 origin_req_host=req.origin_req_host, unverifiable=True,
             )
         else:
-            redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+            # Python 3.10 的 GET/HEAD 跳转校验也只识别 307。
+            redirect_code = 307 if code == 308 and method in ("GET", "HEAD") else code
+            redirected = super().redirect_request(req, fp, redirect_code, msg, headers, newurl)
 
         if redirected is not None and self._origin(req.full_url) != target:
             for mapping in (redirected.headers, redirected.unredirected_hdrs):
