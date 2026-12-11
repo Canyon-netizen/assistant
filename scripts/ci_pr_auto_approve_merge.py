@@ -22,6 +22,13 @@ except ImportError:
 REQUIRED_PR_GATE_CHECKS = (
     "Lint & Hygiene", "Frontend Tests", "Backend Smoke & Route Guard", "Secret & Security Guard",
 )
+PR_GATE_WORKFLOW_NAME = "PR Gate"
+PR_AUTO_MERGE_SIGNAL_WORKFLOW_NAME = "PR Auto Merge Signal"
+ALLOWED_WORKFLOW_RUN_NAMES = frozenset({
+    PR_GATE_WORKFLOW_NAME,
+    PR_AUTO_MERGE_SIGNAL_WORKFLOW_NAME,
+})
+PROTECTED_BRANCHES = frozenset({"main", "master", "dev"})
 TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 BOT_LOGIN = "github-actions[bot]"
 # `ai-approved` 是唯一的自动审批放行必要标签；`auto-merge` 仅用于重触发工作流，绝不能绕过 `ai-approved` 门槛。
@@ -29,7 +36,6 @@ AI_APPROVED_LABEL = "ai-approved"
 NEEDS_HUMAN_LABEL = "needs-human"
 CHANGES_REQUESTED_LABEL = "changes-requested"
 AUTO_MERGE_LABEL = "auto-merge"
-RELEVANT_AUTOMATION_LABELS = frozenset({AI_APPROVED_LABEL, AUTO_MERGE_LABEL})
 BLOCKING_LABELS = (NEEDS_HUMAN_LABEL, CHANGES_REQUESTED_LABEL)
 HIGH_RISK_PATH_PREFIXES = (
     ".github/workflows/",
@@ -549,11 +555,56 @@ def close_linked_issues_for_merged_pr(client, repo, pr_number, *, base_branch="m
     return "closed", f"已补录关闭关联 Issue: {closed}"
 
 
+def delete_merged_pr_branch(client, repo, pr_number, *, base_branch="main"):
+    """安全幂等清理已合入目标分支的同仓非保护源分支。"""
+    if not REPO_RE.fullmatch(repo) or not BRANCH_RE.fullmatch(base_branch):
+        raise GitHubApiError("仓库或目标分支无效")
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        raise GitHubApiError("PR 编号无效")
+    pr = _get(client, f"/repos/{repo}/pulls/{pr_number}")
+    if not isinstance(pr, dict):
+        return "skipped", "未查询到 PR 详情"
+    if pr.get("merged") is not True:
+        return "skipped", "PR 尚未合并"
+    base = pr.get("base")
+    base_repo = base.get("repo") if isinstance(base, dict) else None
+    if (not isinstance(base, dict) or not isinstance(base_repo, dict)
+            or base.get("ref") != base_branch
+            or str(base_repo.get("full_name") or "").lower() != repo.lower()):
+        return "skipped", "目标仓库或分支不匹配"
+    head = pr.get("head")
+    head_repo = head.get("repo") if isinstance(head, dict) else None
+    if (not isinstance(head, dict) or not isinstance(head_repo, dict)
+            or str(head_repo.get("full_name") or "").lower() != repo.lower()
+            or head_repo.get("fork") is not False):
+        return "skipped", "不是同仓非 Fork 分支"
+    head_ref = head.get("ref")
+    if (not isinstance(head_ref, str) or not head_ref
+            or head_ref in PROTECTED_BRANCHES or head_ref == base_branch
+            or not BRANCH_RE.fullmatch(head_ref)
+            or ".." in head_ref
+            or head_ref.startswith("/") or head_ref.endswith("/")
+            or "//" in head_ref
+            or "." in head_ref.split("/")):
+        return "skipped", f"源分支受保护或无效: {head_ref!r}"
+    encoded_ref = quote(head_ref, safe="/")
+    status, data, _ = client.request_json("DELETE", f"/repos/{repo}/git/refs/heads/{encoded_ref}")
+    if 200 <= status < 300:
+        return "deleted", f"已删除同仓源分支: {head_ref}"
+    if status in (404, 422):
+        return "already_deleted", f"源分支已不存在（HTTP {status}）: {head_ref}"
+    raise GitHubApiError(f"删除源分支 {head_ref} 失败 HTTP {status}: {json.dumps(data, ensure_ascii=False)}")
+
+
 def _run_post_merge_hooks(client, repo, pr_number, *, base_branch="main"):
     try:
         print(*close_linked_issues_for_merged_pr(client, repo, pr_number, base_branch=base_branch))
     except (GitHubApiError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
         print(f"PR #{pr_number}: 补录关闭关联 Issue 失败（不阻断发布检查）: {exc}")
+    try:
+        print(*delete_merged_pr_branch(client, repo, pr_number, base_branch=base_branch))
+    except (GitHubApiError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+        print(f"PR #{pr_number}: 清理已合并源分支失败（不阻断发布检查）: {exc}")
     print(*maybe_trigger_release_for_main(client, repo, base_branch=base_branch))
 
 
@@ -687,11 +738,17 @@ def run_from_env(environ, client=None):
         number = environ.get("INPUT_PR_NUMBER", "").strip()
         expected = None
         run_id = ""
+        workflow_run_name = ""
         explicit_dispatch_pr = False
         require_no_pending = False
         if not REPO_RE.fullmatch(repo) or not BRANCH_RE.fullmatch(base):
             raise GitHubApiError("仓库或目标分支无效")
         if event == "workflow_run":
+            workflow_run_name = environ.get("WORKFLOW_RUN_NAME", "").strip()
+            if workflow_run_name not in ALLOWED_WORKFLOW_RUN_NAMES:
+                raise GitHubApiError(
+                    f"workflow_run 来源工作流不在白名单内: {workflow_run_name or '<empty>'}"
+                )
             expected = environ.get("WORKFLOW_RUN_HEAD_SHA", "").strip()
             run_id = environ.get("WORKFLOW_RUN_ID", "").strip()
             if (environ.get("WORKFLOW_RUN_EVENT") != "pull_request"
@@ -699,20 +756,7 @@ def run_from_env(environ, client=None):
                     or not PR_NUMBER_RE.fullmatch(run_id) or not SHA_RE.fullmatch(expected)):
                 raise GitHubApiError("workflow_run 上下文无效")
             number = ""
-        elif event == "pull_request_target":
-            action = environ.get("PR_EVENT_ACTION", "").strip()
-            if action not in {"ready_for_review", "labeled"}:
-                raise GitHubApiError("pull_request_target action 无效")
-            if action == "labeled":
-                label_name = environ.get("PR_EVENT_LABEL_NAME", "").strip().lower()
-                if label_name not in RELEVANT_AUTOMATION_LABELS:
-                    print(f"忽略无关标签事件: {label_name or '<empty>'}")
-                    return 0
-            number = environ.get("PR_EVENT_NUMBER", "").strip()
-            expected = environ.get("PR_EVENT_HEAD_SHA", "").strip()
-            if not PR_NUMBER_RE.fullmatch(number) or not SHA_RE.fullmatch(expected):
-                raise GitHubApiError("pull_request_target 上下文无效")
-            require_no_pending = True
+            require_no_pending = workflow_run_name != PR_GATE_WORKFLOW_NAME
         elif event == "workflow_dispatch":
             if number and not PR_NUMBER_RE.fullmatch(number):
                 raise GitHubApiError("触发事件或 PR 编号无效")
@@ -745,8 +789,13 @@ def run_from_env(environ, client=None):
                     p, repo=repo, target_base_branch=base, expected_head_sha=expected
                 )[0]
             ]
-        jobs = (client.paginate_list(f"{root}/actions/runs/{run_id}/jobs?per_page=100", "jobs")
-                if event == "workflow_run" and (prs or merged_prs) else None)
+        jobs = (
+            client.paginate_list(f"{root}/actions/runs/{run_id}/jobs?per_page=100", "jobs")
+            if event == "workflow_run"
+            and workflow_run_name == PR_GATE_WORKFLOW_NAME
+            and (prs or merged_prs)
+            else None
+        )
         if not prs and not merged_prs:
             print("没有匹配的开放 PR")
         processed_numbers: set[int] = set()
@@ -773,7 +822,9 @@ def run_from_env(environ, client=None):
                 processed_numbers.add(pr_num)
             sha = pr["head"]["sha"]
             checks = client.paginate_list(f"{root}/commits/{sha}/check-runs?per_page=100", "check_runs")
-            eligible, reason = verify_pr_gate_checks(checks, workflow_run_jobs=jobs, require_no_pending=False)
+            eligible, reason = verify_pr_gate_checks(
+                checks, workflow_run_jobs=jobs, require_no_pending=require_no_pending
+            )
             if not eligible:
                 print(f"PR #{pr.get('number')}: 已合并但跳过后置处理，{reason}")
                 continue
