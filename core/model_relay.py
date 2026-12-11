@@ -17,6 +17,8 @@ from typing import Any
 from urllib.error import URLError
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from dateutil.parser import isoparse
+
 from core.budget_governor import (
     BudgetGovernor, BudgetPolicy, Role, StorageCorruptError, evaluate_step_controls,
     normalize_provider_chain,
@@ -73,7 +75,7 @@ _RESET_HEADERS = (
     "retry-after", "anthropic-ratelimit-unified-5h-reset", "x-ratelimit-reset",
     "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "x-quota-reset",
 )
-_DATE_TIME = r"\d{4}[-/]\d{2}[-/]\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?"
+_DATE_TIME = r"\d{4}[-/]\d{2}[-/]\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?(?![A-Za-z0-9:+-]|\.\d)"
 _CLOCK_TEXT = r"\d{1,2}(?:(?::\d{2}(?::\d{2})?|点(?:\s*\d{1,2}\s*分?)?)(?:\s*(?:AM|PM)\b)?|\s*(?:AM|PM)\b)"
 _ZONE_TEXT = (
     r"(?:UTC(?:[+-]\d{1,2}(?::?\d{2})?)?|GMT|CST|PST|PDT|EST|EDT|"
@@ -92,7 +94,7 @@ _DATED_RESET = re.compile(
     re.I,
 )
 # 中文时刻经常紧跟「于」，不能用 Unicode 字符边界阻断它。
-_CLOCK_RESET = re.compile(rf"(?<![a-z0-9_:])(?P<clock>{_CLOCK_TEXT}){_ZONE_SUFFIX}(?![\d:])", re.I)
+_CLOCK_RESET = re.compile(rf"(?<![a-z0-9_:+-])(?P<clock>{_CLOCK_TEXT}){_ZONE_SUFFIX}(?![a-z\d:+-])", re.I)
 _RESET_ANCHOR = re.compile(r"\b(?:resets?|try again|available|retry)\b|恢复|重置|解封|重试|将于|请于", re.I)
 _SENTENCE_BREAK = re.compile(r"[。！？；;!?\n]|\.(?=\s)")
 _FIELD_VALUE = re.compile(
@@ -116,8 +118,7 @@ def _duration_seconds(value: str) -> float | None:
 
 
 def _iso_datetime(value: str, tz=timezone.utc) -> datetime:
-    value = value.replace("/", "-")
-    parsed = datetime.fromisoformat(value[:-1] + "Z" if value.endswith("z") else value)
+    parsed = isoparse(value.replace("/", "-"))
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=tz)
 
 
