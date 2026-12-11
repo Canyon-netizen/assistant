@@ -3,7 +3,7 @@ E1 macOS 安装文档的一致性测试
 ================================
 
 `packaging/macos/INSTALL.md` 里写了一批硬事实（架构 arm64、签名 ad-hoc、
-最低系统 12.0、版本 1.0.0、bundle id）。文档最容易出的问题就是**和产物漂移**：
+最低系统版本、应用版本、bundle id）。文档最容易出的问题就是**和产物漂移**：
 改一次 spec 或重建一次 .app，文档就开始说假话，而没有任何测试会红。
 
 所以这里把文档的每条断言都拿回**真实产物**和**源 Info.plist** 去对。
@@ -39,6 +39,12 @@ def _read_install_md() -> str:
     return INSTALL_MD.read_text(encoding="utf-8")
 
 
+def _documented_minimum_version() -> str:
+    requirement = re.search(r"^\| 最低系统 \| macOS (\d+(?:\.\d+)*)\b", _read_install_md(), re.MULTILINE)
+    assert requirement is not None, "安装表中缺少 macOS 最低版本"
+    return requirement.group(1)
+
+
 def _source_plist() -> dict:
     with open(SOURCE_PLIST, "rb") as f:
         return plistlib.load(f)
@@ -57,17 +63,16 @@ class TestInstallDocExists:
             assert must in text, f"安装文档里没有提到「{must}」"
 
 
+def test_download_page_matches_documented_minimum_version():
+    minimum = _documented_minimum_version()
+    site = PROJECT_ROOT / "website"
+    fallback = (site / "index.html").read_text(encoding="utf-8")
+    localized = (site / "i18n.js").read_text(encoding="utf-8")
+    assert re.findall(r'data-i18n="download\.macSpec">[^<]*macOS ([\d.]+)\+', fallback) == [minimum]
+    assert re.findall(r'macSpec: "[^"]*macOS ([\d.]+)\+', localized) == [minimum, minimum]
+
 class TestDocClaimsMatchSourcePlist:
     """文档里引用源 Info.plist 的值必须与源一致"""
-
-    def test_min_system_version_matches(self):
-        src = _source_plist()
-        text = _read_install_md()
-        assert "LSMinimumSystemVersion" in src, "源 plist 没有 LSMinimumSystemVersion"
-        ver = str(src["LSMinimumSystemVersion"])
-        assert ver in text, (
-            f"文档写的最低系统版本与源 Info.plist 不一致（源 = {ver}）"
-        )
 
     def test_bundle_id_matches(self):
         src = _source_plist()
@@ -111,9 +116,8 @@ class TestDocClaimsMatchBuiltArtifact:
         )
 
     def test_built_app_has_the_documented_min_version(self):
-        src = _source_plist()
         built = self._built_plist()
-        assert built.get("LSMinimumSystemVersion") == src.get("LSMinimumSystemVersion")
+        assert built.get("LSMinimumSystemVersion") == _documented_minimum_version()
 
     def test_built_app_arch_is_arm64_and_doc_says_so(self):
         exe = DEFAULT_APP / "Contents" / "MacOS" / _plist_value("CFBundleExecutable")
