@@ -203,12 +203,13 @@ def test_older_run_error_only_exposes_known_messages(setup, stored_error, public
 
 @pytest.mark.parametrize("failure", ["readonly", "readonly_without_code", "unexpected_os_error"])
 def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch, failure):
-    client, _, _ = setup
+    client, path, _ = setup
     message = (
         "运行历史暂不可用。请检查应用数据目录与本地存储状态。"
         if failure == "unexpected_os_error"
         else "运行历史存储为只读。请检查应用数据目录和数据库的写入权限。"
     )
+    expected = {"state": "unavailable", "reason": message}
 
     def unavailable(*args, **kwargs):
         if failure == "unexpected_os_error":
@@ -226,7 +227,19 @@ def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monke
     monkeypatch.setattr(history.RunHistory, "start", unavailable)
     result = client.post("/api/workflows/probe/run", json={}).json()["result"]
     assert result["status"] == "ok" and Path(result["steps"][0]["output_path"]).is_file()
-    assert result["history_status"] == {"state": "unavailable", "reason": message}
+    assert result["history_status"] == expected
+
+    direct = run_workflow(str(path), llm=Echo())
+    assert direct.status == "ok" and direct.history_status == expected
+    assert Path(direct.steps[0].output_path).is_file()
+
+    run_id = f"history-unavailable-{failure}"
+    submitted = client.post("/api/workflows/probe/run",
+                            json={"async": True, "run_id": run_id}).json()
+    assert submitted["status"] == "accepted" and submitted["history_status"] == expected
+    completed = finish(client, run_id)
+    assert completed["status"] == "ok" and completed["history_status"] == expected
+    assert Path(completed["steps"][0]["output_path"]).is_file()
 
     monkeypatch.setattr(history.RunHistory, "list", unavailable)
     response = client.get("/api/workflows/runs")
@@ -261,18 +274,21 @@ def test_duplicate_run_does_not_depend_on_python_311_sqlite_attributes(setup, mo
     assert store.list()["total"] == 1
 
 
-def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch):
+def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch, caplog):
     _, path, _ = setup
     record = history.RunHistory().start("probe", str(path), "update-fails")
+    fixture_path = "/private/workflow-fixture/history.sqlite"
     def unavailable(*args, **kwargs):
-        raise OSError("模拟写入失败")
+        raise OSError(f"模拟写入失败：{fixture_path}")
     monkeypatch.setattr(record.store, "_connection", unavailable)
-    run = run_workflow(str(path), llm=Echo(), recorder=record)
+    with caplog.at_level("WARNING", logger="workflows.history"):
+        run = run_workflow(str(path), llm=Echo(), recorder=record)
     assert run.status == "ok"
     assert run.history_status == {
         "state": "unavailable",
         "reason": "运行历史暂不可用。请检查应用数据目录与本地存储状态。",
     }
+    assert "OSError" in caplog.text and fixture_path not in caplog.text
     assert Path(run.steps[0].output_path).is_file()
 
 
