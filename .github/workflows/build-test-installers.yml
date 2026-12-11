@@ -110,6 +110,7 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           app="$mount/Nexus.app/Contents"
           test -x "$app/MacOS/Nexus"
+          python scripts/write_source_manifest.py --check-electron "$mount/Nexus.app"
           export NEXUS_PACKAGED_RECOVERY_BINARY="$app/Resources/nexus-backend/Nexus"
           python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
 

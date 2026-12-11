@@ -61,6 +61,7 @@ if [ ! -d "${BUILT_APP}" ] || [ ! -f "${BUILT_DMG}" ]; then
   ls -la "${OUT_DIR}" || true
   exit 1
 fi
+"${PY}" "${REPO_ROOT}/scripts/write_source_manifest.py" --check-electron "${BUILT_APP}"
 BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${BUILT_APP}/Contents/Info.plist")"
 if [ "${BUILT_VERSION}" != "${VERSION}" ]; then
   echo "ERROR: ${BUILT_APP} reports ${BUILT_VERSION}, expected ${VERSION}" >&2

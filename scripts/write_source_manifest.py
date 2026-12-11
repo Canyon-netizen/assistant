@@ -112,8 +112,8 @@ spec 里的包名是 `plugin_sdk`，而 git 跟踪的路径是 `sdk/plugin_sdk/�
 
 ## 用法
 
-    python3 scripts/write_source_manifest.py dist/ResearchAssistant.app
-    # 测试侧：from scripts.write_source_manifest import compute_manifest
+    python3 scripts/write_source_manifest.py dist/Nexus
+    python3 scripts/write_source_manifest.py --check-electron dist/Nexus.app
 """
 from __future__ import annotations
 
@@ -121,6 +121,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -129,6 +130,9 @@ from typing import Dict, FrozenSet, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_NAME = "SOURCE_MANIFEST.json"
+_MANIFEST_REL = Path("Contents", "Resources", MANIFEST_NAME)
+_ELECTRON_MANIFEST_REL = Path("Contents", "Resources", "nexus-backend") / _MANIFEST_REL
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 #: 打包口径的**唯一真相源** —— spec 自己说了算，不另抄一份。
 SPEC_REL = "packaging/macos/pyinstaller.spec"
@@ -334,7 +338,7 @@ def compute_manifest(root: Path = ROOT) -> Dict[str, str]:
 
 
 def write_manifest(app_path: Path, root: Path = ROOT) -> Path:
-    dest = app_path / "Contents" / "Resources" / MANIFEST_NAME
+    dest = app_path / _MANIFEST_REL
     dest.parent.mkdir(parents=True, exist_ok=True)
     man = compute_manifest(root)
     dest.write_text(
@@ -344,10 +348,52 @@ def write_manifest(app_path: Path, root: Path = ROOT) -> Path:
     return dest
 
 
+def check_electron_manifest(app_path: Path, root: Path = ROOT) -> List[str]:
+    """对照 Electron 应用内的 PyInstaller 后端源码指纹。"""
+    manifest_path = app_path / _ELECTRON_MANIFEST_REL
+    if not manifest_path.is_file():
+        return [f"嵌入后端缺少源码指纹：{manifest_path}"]
+    if not manifest_path.resolve().is_relative_to(app_path.resolve()):
+        return [f"嵌入后端的源码指纹位于应用包外：{manifest_path}"]
+    try:
+        shipped = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        return [f"无法读取嵌入后端的源码指纹：{manifest_path}（{error}）"]
+    if not isinstance(shipped, dict) or not shipped or any(
+        not isinstance(value, str) or not _SHA256.fullmatch(value) for value in shipped.values()
+    ):
+        return [f"嵌入后端的源码指纹必须包含有效的 SHA-256 摘要：{manifest_path}"]
+
+    try:
+        current = compute_manifest(root)
+    except (OSError, ScopeSpecError) as error:
+        return [f"无法计算当前源码指纹：{error}"]
+    if not current:
+        return [f"当前源码指纹为空：{root}"]
+
+    return [
+        *(f"包内清单缺少源码：{key}" for key in sorted(current.keys() - shipped.keys())),
+        *(f"源码已修改：{key}" for key in sorted(current.keys() & shipped.keys())
+          if current[key] != shipped[key]),
+        *(f"包内清单仍包含已移除的源码：{key}" for key in sorted(shipped.keys() - current.keys())),
+    ]
+
+
 def main() -> int:
-    if len(sys.argv) != 2:
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-electron":
+        app = Path(sys.argv[2]).resolve()
+        problems = check_electron_manifest(app)
+        if problems:
+            for problem in problems[:30]:
+                print(problem, file=sys.stderr)
+            if len(problems) > 30:
+                print(f"共 {len(problems)} 项问题", file=sys.stderr)
+            return 1
+        print(f"嵌入后端的源码指纹与当前源码一致：{app}")
+        return 0
+    if len(sys.argv) != 2 or sys.argv[1] == "--check-electron":
         print(__doc__)
-        print("用法: write_source_manifest.py <app_path>")
+        print("用法: write_source_manifest.py <backend_dir> | --check-electron <app_path>")
         return 2
     app = Path(sys.argv[1]).resolve()
     if not app.is_dir():

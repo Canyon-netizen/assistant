@@ -75,9 +75,9 @@ lipo -archs "dist/Nexus.app/Contents/MacOS/Nexus"
 codesign -dv "dist/Nexus.app"
 ```
 
-### 完整性校验
+### 旧版 PyInstaller 应用包的完整性校验
 
-产物入库前必须过这道闸门，它会验产物的 `Info.plist` 是否覆盖源的全部键
+旧版产物入库前使用这道闸门，它会验产物的 `Info.plist` 是否覆盖源的全部键
 （`NSPrincipalClass` / `NSAppTransportSecurity` 本地放行 / `LSMinimumSystemVersion` /
 版本号），并验单文件没有超过 GitHub 的 100MB 硬限制：
 
@@ -90,39 +90,20 @@ python3 scripts/release/check_release_artifact.py
 > **静默跳过** ⇒ 产出一个 `version=0.0.0`、丢掉 11 个键的壳，**构建全程零报错**。
 > 详见 `packaging/macos/pyinstaller.spec` 里的 `_load_info_plist()`。
 
-#### 「我拿到的这份完不完整？」
+### 校验 Electron 应用包内的后端源码指纹
 
-> **这里刻意没有 `SHA256SUMS-macOS.txt`。**
-> 参考项目那种发布件是**单文件**（`.dmg` / `.exe` / `.AppImage`），
-> `shasum -a 256 那个文件` 一条就够。我们的产物是 `.app` **目录**，
-> 目录没有「一个摘要」这回事；硬凑一个形式上像的清单文件是**假的**，
-> 查不出任何东西反而给人虚假的安全感。
->
-> 真正的两道：
->
-> 1. **产物是进 git 的** ⇒ 完整性由 git 自己的对象哈希保证，
->    `git fsck` 可验，不需要另造一套。
-> 2. **来源可追溯**：构建时把当时 1516 个一手源码的 sha256 写进了产物里的
->    `Contents/Resources/SOURCE_MANIFEST.json`。在仓库里可以反查
->    「这份 .app 是不是用当前源码构建的」：
->
->    ```bash
->    # 源码改了但没重建 ⇒ 这里会列出变化的文件
->    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m pytest \
->      tests/e1/test_release_artifact_freshness.py -q -p no:cacheprovider
->    ```
->
->    它防的是「忘了重建」——真踩到过：入库的产物比源码旧了 8 个前端修复，
->    用户下载到的是一个修复都没进的版本，而后端改动它**根本看不见**
->    （核心后端 .py 被编译进 PYZ 归档，产物里没有可比对的散文件）。
->    ⚠️ 别把这句话读成「产物里一个 .py 都没有」（2026-10-03 实测纠正）：
->    `Contents/Resources/app/` 下**有 363 个 .py** —— `skills/*/B-*.py`（80+ 个
->    科研/办公 skill 的脚本）、`windows/`、`frontend/ui/`、`shortcuts/`。
->    PyInstaller 把它们当**数据文件**原样拷进去，因为 skill 是当脚本执行的。
->    只有核心后端（`indexer/`、`app/backend/`、`db/` 等）进了 PYZ。
->    ⇒ 判读办法：拿不准某个 .py 属于哪一类时，直接 `ls` 产物里那个路径，
->    别从「编译进 PYZ 了」推。
->    ⚠️ 局限：清单由构建脚本自己写入，手改它能让这道检查变绿。
+在与应用版本对应的源码检出中运行：
+
+```bash
+python3 scripts/write_source_manifest.py --check-electron dist/Nexus.app
+```
+
+Electron 内嵌的 PyInstaller 后端把源码摘要保存在
+`Contents/Resources/nexus-backend/Contents/Resources/SOURCE_MANIFEST.json`。
+校验会列出包内缺少、构建后修改或已从源码移除的文件。打包脚本在收集产物前执行校验，
+安装包测试也会在只读挂载的 DMG 上执行同一检查。
+
+这条检查核对后端构建记录与当前源码。前端由 Harness 的 Electron 构建流程生成。
 
 ---
 
