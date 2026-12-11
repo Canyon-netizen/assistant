@@ -40,6 +40,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -63,38 +64,35 @@ def _ro(db: str) -> sqlite3.Connection:
     30 秒足够等到写方的下一个提交点
     （`backfill_proceedings.COMMIT_EVERY = 20`）。
     """
-    c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    c = sqlite3.connect(Path(db).expanduser().resolve().as_uri() + "?mode=ro", uri=True)
     c.execute("PRAGMA busy_timeout=30000")
     return c
 
 
 def _corpus(db: str) -> dict:
-    c = _ro(db)
-    q1 = lambda s: c.execute(s).fetchone()[0]  # noqa: E731
-    n_chunk = q1("select count(*) from chunks")
-    n_vec = q1("select count(*) from embeddings")
-    n_paper = q1("select count(*) from papers")
-    dims = [r[0] for r in c.execute("select distinct dim from embeddings")]
-    c.close()
+    with closing(_ro(db)) as conn:
+        n_chunk = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        n_vec = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0]
+        n_paper = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+        dims = [row[0] for row in conn.execute("SELECT DISTINCT dim FROM embeddings")]
     return {"papers": n_paper, "chunks": n_chunk, "vec": n_vec,
             "dim": dims, "cover": 100.0 * n_vec / max(n_chunk, 1)}
 
 
 def _thin(db: str) -> dict:
     """≤1 块的论文占比 —— 决定「向量腿还能提升多少」的天花板。"""
-    c = _ro(db)
-    row = c.execute("""SELECT SUM(CASE WHEN k<=1 THEN 1 ELSE 0 END), COUNT(*)
-                       FROM (SELECT p.id, COUNT(ch.id) k FROM papers p
-                             LEFT JOIN chunks ch ON ch.paper_id=p.id
-                             GROUP BY p.id)""").fetchone()
-    c.close()
+    with closing(_ro(db)) as conn:
+        row = conn.execute("""SELECT SUM(CASE WHEN k<=1 THEN 1 ELSE 0 END), COUNT(*)
+                              FROM (SELECT p.id, COUNT(ch.id) k FROM papers p
+                                    LEFT JOIN chunks ch ON ch.paper_id=p.id
+                                    GROUP BY p.id)""").fetchone()
     thin, tot = int(row[0] or 0), int(row[1] or 0)
     return {"thin": thin, "tot": tot, "pct": 100.0 * thin / max(tot, 1)}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--db", default="")
+    ap.add_argument("--db", default="", help="论文库路径（默认取 PAPERS_DB 或应用数据目录）")
     ap.add_argument("--top-k", type=int, default=10)
     ap.add_argument("--url", default=os.environ.get("PAPER_EMBED_URL", ""),
                     help="embedding 端点（默认取 PAPER_EMBED_URL）")
@@ -103,26 +101,27 @@ def main() -> int:
                          "『见探针』等于没写」⇒ 那些数必须能被机器读）")
     a = ap.parse_args()
 
-    from core.paths import resource_root
-    db = a.db or str(resource_root() / "memory_store" / "papers.db")
-    if not os.path.exists(db):
+    from core.pull_state import current_db_path
+    db = str(Path(a.db or current_db_path()).expanduser().resolve())
+    if not Path(db).is_file():
         print("✗ 找不到库：%s" % db, file=sys.stderr)
         return 3
+    if not a.url:
+        print("✗ 没给 embedding 端点（--url 或 PAPER_EMBED_URL）；未运行探针。", file=sys.stderr)
+        return 2
 
-    info = _corpus(db)
-    thin = _thin(db)
+    try:
+        info = _corpus(db)
+        thin = _thin(db)
+    except sqlite3.DatabaseError as exc:
+        print("✗ 无法读取论文库 %s：%s" % (db, exc), file=sys.stderr)
+        return 3
     print("语料：论文 %d · 块 %d · 向量 %d（覆盖 %.1f%%）· dim=%r"
           % (info["papers"], info["chunks"], info["vec"], info["cover"],
              info["dim"][:3]))
     print("      ≤1 块的论文 %d/%d = %.1f%%（只有标题+摘要，"
           "向量腿在它们身上没有多文本可匹配）"
           % (thin["thin"], thin["tot"], thin["pct"]))
-    if not a.url:
-        print("\n✗ 没给 embedding 端点（--url 或 PAPER_EMBED_URL）—— "
-              "不探了，探出来的会是「降级态」，不是这套语料的真实表现。",
-              file=sys.stderr)
-        return 2
-
     from indexer.search import PaperRetriever
     r = PaperRetriever(db_path=db, embed_model="bge-m3", ollama_url=a.url)
     st = r.index_status().get("vector") or {}
