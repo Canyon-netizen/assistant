@@ -1162,6 +1162,29 @@ def _metadata_match(query: str, expr: str) -> Tuple[str, List[Any]]:
     return "(" + " OR ".join(terms) + ")", args
 
 
+def _attach_added_days(conn: sqlite3.Connection, filters: Dict[str, Any]) -> None:
+    """Resolve each stored instant once when a request filters by a local day."""
+    if not filters.get("added") or _arxiv_library_filter(filters.get("q") or ""):
+        return
+    source = "FROM papers p WHERE p.added_at IS NOT NULL"
+    params: List[Any] = []
+    if filters.get("metadata_query"):
+        condition, params = _metadata_match(filters["metadata_query"], filters.get("metadata_expr") or "")
+        source += " AND " + condition
+    conn.execute(
+        "CREATE TEMP TABLE library_added_days("
+        "instant BLOB PRIMARY KEY, local_day TEXT) WITHOUT ROWID"
+    )
+    conn.execute(
+        "INSERT INTO temp.library_added_days(instant, local_day) "
+        "SELECT p.added_at COLLATE BINARY, date(p.added_at, 'localtime') "
+        + source + " GROUP BY p.added_at COLLATE BINARY",
+        params,
+    )
+    conn.execute("CREATE INDEX temp.library_added_days_by_day ON library_added_days(local_day)")
+    filters["_added_days_ready"] = True
+
+
 def _filters(filters: Dict[str, Any], cols: Set[str], tables: Set[str],
              skip: Optional[str] = None) -> Tuple[str, List[Any]]:
     """把 year / category / source 翻译成 WHERE 片段。
@@ -1250,7 +1273,13 @@ def _filters(filters: Dict[str, Any], cols: Set[str], tables: Set[str],
     #   侧栏里其它天的计数仍是全量口径（标准 faceted search 行为）。
     added = filters.get("added")
     if skip != "added" and added and "added_at" in cols:
-        sql.append("date(p.added_at,'localtime') = ?")
+        if filters.get("_added_days_ready"):
+            sql.append(
+                "p.added_at COLLATE BINARY IN "
+                "(SELECT instant FROM temp.library_added_days WHERE local_day = ?)"
+            )
+        else:
+            sql.append("date(p.added_at,'localtime') = ?")
         params.append(added)
 
     return (" AND ".join(sql) if sql else "1=1"), params
@@ -2435,6 +2464,12 @@ def export_papers_bibtex(q: Optional[str] = None, year: Optional[str] = None,
         # ⚖⚠ venue 这一维的**反查表**：导出必须与列表**同一套筛选**
         #   （否则「筛了 venue=ICML、导出的却是全库」⇒ 自己破了自己的承诺）。
         _attach_venue_raws(conn, filters)
+        if ad and "added_at" not in cols:
+            return JSONResponse(status_code=400, content={
+                "status": "error",
+                "error": "当前库没有入库时间（papers 表缺 added_at 列），"
+                          "无法按「入库日期」筛选"})
+        _attach_added_days(conn, filters)
         _q = _query_papers(
             conn, filters, "date", cap_n, 0, cols,
             has_fts="chunks_fts" in tables, has_chunks=_can_body(conn, tables))
@@ -3034,6 +3069,7 @@ def list_papers(q: Optional[str] = None, year: Optional[str] = None,
         # ⚖⚖ 「只留正文」过滤 + 块级命中**能不能做**，取决于库的 schema
         #   （老库缺 `chunks.section` 或 `chunks_fts.chunk_id`）。
         #   ⚖ 缺了就**退回去**（面板照常用），并把原因如实报给界面。
+        _attach_added_days(conn, filters)
         _body_ok, _body_why = _body_filter_ready(conn, tables)
         facet_filters = filters
         if scope == "combined" and filters["q"]:
@@ -3489,48 +3525,42 @@ def _added_date_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
                       cols: Set[str], tables: Set[str], fq: str,
                       has_q: bool,
                       can_body: bool = False) -> Dict[str, int]:
-    """「**入库日期**」这一维的聚合计数（按**本地日**分组）。
-
-    ⚖ 界面四件事第 ③ 件「今天新来了什么」的入口 ⇒ 侧栏要能直接点某一天。
-
-    ⚖⚠⚠ **为什么必须按本地日**（本轮真库实测）：
-    `papers.added_at` 存的是 **UTC**（schema 默认 `datetime('now')`，
-    写入路径都不碰这一列）⇒ 用户说的「今天」是**本地日**。
-    真库实测两种口径**实打实不同**：
-        10-19：UTC 73 篇  vs  本地 **89** 篇
-        10-15：UTC 13 篇  vs  本地 **76** 篇
-    ⇒ 按 UTC 分日会把「昨晚到今早入库的」算到前一天 ⇒ 「今天」答错。
-
-    ⚖ **代价实测**（真库 18,962 篇）：本地日分组 **0.0229 s**
-    vs UTC 日分组 0.0129 s（+10 ms）⇒ 放得下面板这条每次都打的路。
-    ⚖ 没有 `added_at` 列 ⇒ 这一维**不存在** ⇒ 给空 dict（前端不画这一组）。
-    """
-    out: Dict[str, int] = {}
+    """Count each paper on its local acquisition day, skipping the active day filter."""
     if "papers" not in tables or "added_at" not in cols:
         return {}
     if has_q and (not fq or "chunks_fts" not in tables):
         return {}
     where, params = _filters(filters, cols, tables, skip="added")
-    expr = "date(p.added_at,'localtime')"
+    matched = "SELECT DISTINCT p.id AS paper_id, p.added_at COLLATE BINARY AS instant FROM papers p"
     if has_q:
         cjoin, cguard = _fts_body_parts(can_body)
-        sql = ("SELECT %s AS k, COUNT(DISTINCT p.id) AS n "
-               "FROM chunks_fts f JOIN papers p ON p.id = f.paper_id" + cjoin +
-               " WHERE chunks_fts MATCH ?" + cguard +
-               " AND " + where + " GROUP BY k") % expr
-        args: List[Any] = [fq] + params
+        matched += (
+            " JOIN chunks_fts f ON f.paper_id = p.id" + cjoin +
+            " WHERE chunks_fts MATCH ?" + cguard + " AND "
+        )
+        params = [fq] + params
     else:
-        sql = ("SELECT %s AS k, COUNT(DISTINCT p.id) AS n "
-               "FROM papers p WHERE " + where + " GROUP BY k") % expr
-        args = list(params)
+        matched += " WHERE "
+    matched += where
+
+    sql = f"WITH matched AS ({matched})"
+    if filters.get("_added_days_ready"):
+        calendar = "temp.library_added_days"
+    else:
+        sql += (
+            ", local_days AS (SELECT instant, date(instant, 'localtime') AS local_day "
+            "FROM matched GROUP BY instant COLLATE BINARY)"
+        )
+        calendar = "local_days"
+    sql += (
+        " SELECT days.local_day, COUNT(DISTINCT matched.paper_id) FROM matched "
+        f"JOIN {calendar} days ON days.instant = matched.instant COLLATE BINARY "
+        "GROUP BY days.local_day"
+    )
     try:
-        for k, n in conn.execute(sql, args):
-            # ⚠ 空串（added_at 为空的老行）**不算一天** ⇒ 不进这一档
-            if k:
-                out[str(k)] = int(n)
+        return {str(day): int(count) for day, count in conn.execute(sql, params) if day}
     except sqlite3.DatabaseError:
         return {}
-    return out
 
 
 def _category_facet(conn: sqlite3.Connection, filters: Dict[str, Any],
