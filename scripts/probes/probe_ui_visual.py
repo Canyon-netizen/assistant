@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""**视觉层观察通道** —— 真浏览器 · 真后端 · 真语料 ⇒ 「**用户看得见吗**」。
+"""**经典面板视觉探针** —— 真浏览器 · 真后端 · 真语料。
+
+现行 Nexus 工作台使用 harness/apps/web/tests/nexus-paper-stats.e2e.ts
+与 nexus-paper-search.e2e.ts 验证实际页面。
 
 ## 它回答什么
 
@@ -458,6 +461,19 @@ def probe(base_url: str, out_dir: Path, json_out: Path, query: str,
             raise SystemExit(2)
         binary, source = found
 
+    request = urllib.request.Request(base_url.rstrip("/") + "/", headers={"Accept": "text/html"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            if response.headers.get_content_type() == "application/json":
+                entry = json.loads(response.read(65536))
+                if isinstance(entry, dict) and entry.get("mode") == "api-only":
+                    raise SystemExit(
+                        "目标是 API-only 后端，经典文献库探针无法运行。"
+                        "请使用 Nexus 工作台的浏览器测试 nexus-paper-stats.e2e.ts。"
+                    )
+    except (OSError, ValueError) as exc:
+        raise SystemExit("无法读取视觉验收入口：%s" % exc) from None
+
     out_dir.mkdir(parents=True, exist_ok=True)
     # ⚖ **口径写在脸上**（照 `tests/app/test_papers_panel_real_corpus.py` 的先例）：
     #   副本上的结论**不能**当真库结论引用（账本 D19）⇒ ⇒ 所以收据里带着
@@ -526,6 +542,10 @@ def probe(base_url: str, out_dir: Path, json_out: Path, query: str,
         clicked = _eval(ws, session,
                         "(() => { const b = document.getElementById('act-papers');"
                         " if (!b) return false; b.click(); return true; })()")
+        if not clicked:
+            raise SystemExit(
+                "目标页面没有经典文献库入口。请使用 Nexus 工作台的浏览器测试 nexus-paper-stats.e2e.ts。"
+            )
         ok_panel, panel_m = _wait_for(
             ws, session,
             "(() => { const el = document.getElementById('papers-panel');"

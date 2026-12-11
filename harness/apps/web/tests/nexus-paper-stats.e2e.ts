@@ -54,6 +54,12 @@ describe('web e2e: Nexus paper statistics', () => {
         case '/api/proactive/paper-alerts':
           res.end(JSON.stringify({ status: alertStatus, alerts: [] }))
           break
+        case '/api/arxiv/pull/status':
+          res.end(JSON.stringify({ status: 'done', done: 12, ingested: 7 }))
+          break
+        case '/api/proactive/paper-subscriptions':
+          res.end(JSON.stringify({ subscriptions: [] }))
+          break
         default:
           res.end(JSON.stringify({ status: 'ok' }))
       }
@@ -121,6 +127,29 @@ describe('web e2e: Nexus paper statistics', () => {
     await page.getByRole('button', { name: 'Refresh', exact: true }).click()
     await page.getByText('200 papers · 14493 chunks · 12 full-body indexed', { exact: true }).waitFor({ timeout: 10_000 })
     await page.close()
+  })
+
+  it('shows the current paper pull receipt in the browser', async () => {
+    const page = await newEnglishPage(browser)
+    try {
+      await page.goto(scaffold.authenticatedUrl)
+      await page.getByRole('button', { name: 'Research', exact: true }).click()
+      await page.getByRole('button', { name: 'Papers & Alerts', exact: true }).click()
+      await page.getByRole('button', { name: 'Subscriptions & Pull', exact: true }).click()
+
+      const receipt = page.getByText('Pull status: done · Done 12 · Ingested 7', { exact: true })
+      await receipt.waitFor({ state: 'visible' })
+      await receipt.scrollIntoViewIfNeeded()
+      const bounds = await receipt.boundingBox()
+      expect(bounds?.width ?? 0).toBeGreaterThan(0)
+      expect(bounds?.height ?? 0).toBeGreaterThan(0)
+      expect((await page.screenshot()).length).toBeGreaterThan(10_000)
+
+      await page.getByRole('button', { name: 'Daily Alerts', exact: true }).click()
+      await receipt.waitFor({ state: 'hidden' })
+    } finally {
+      await page.close()
+    }
   })
 
   it('distinguishes unstarted, failed, and successfully empty paper scans', async () => {
