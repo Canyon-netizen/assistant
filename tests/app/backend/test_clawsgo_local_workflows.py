@@ -25,6 +25,58 @@ def run(client, name, **params):
     return outcome.json()
 
 
+def test_builtin_skill_metadata_and_run_skip_full_discovery(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(router_registry, "_global_registry", None)
+
+    def full_discovery():
+        pytest.fail("A single built-in ClawSGO request triggered full skill discovery")
+
+    name = "clawsgo_sum_cubes"
+    missing_dependencies = clawsgo_local.missing_dependencies
+    checked = []
+
+    def check_dependencies(workflow):
+        checked.append(workflow.name)
+        return missing_dependencies(workflow)
+
+    monkeypatch.setattr(router_registry, "init_router_registry", full_discovery)
+    monkeypatch.setattr(clawsgo_local, "missing_dependencies", check_dependencies)
+    api = TestClient(create_app(), base_url="http://127.0.0.1")
+
+    response = api.get(f"/api/skills/info/{name}")
+    assert response.status_code == 200, response.text
+    info = response.json()
+    assert info["required_params"] == ["n"]
+    assert info["required_params_source"] == "signature"
+    assert info["category"] == "research"
+    assert run(api, name)["missing_params"] == ["n"]
+    result = run(api, name, n=10, unused=True)
+    assert result["result"]["tables"][0]["rows"][0][1] == "3025"
+    assert result["ignored_params"] == ["unused"]
+    assert set(checked) == {name}
+    assert router_registry._global_registry is None
+
+
+def test_unavailable_builtin_skill_keeps_registry_error_response(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    registry = router_registry.SkillRouterRegistry()
+    registry.register("json_format", lambda: {})
+    monkeypatch.setattr(router_registry, "init_router_registry", lambda: registry)
+    monkeypatch.setattr(clawsgo_local, "missing_dependencies", lambda workflow: ["unavailable"])
+    api = TestClient(create_app(), base_url="http://127.0.0.1")
+    name = "clawsgo_compare_communities"
+
+    response = api.get(f"/api/skills/info/{name}")
+    assert response.status_code == 404
+    error = {"error": f"Skill '{name}' not found"}
+    assert response.json() == error
+    assert run(api, name) == {**error, "available_skills": ["json_format"]}
+    assert api.get("/api/skills/list").json() == {
+        "count": 1, "skills": [{"name": "json_format", "category": "data"}],
+    }
+
+
 @pytest.mark.parametrize("workflow", clawsgo_local.WORKFLOWS, ids=lambda item: item.name)
 def test_each_catalog_item_executes_via_nexus(client, workflow):
     rows = client.get("/api/assets/clawsgo-skills").json()

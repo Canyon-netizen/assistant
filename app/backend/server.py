@@ -653,6 +653,18 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
                     _skills_loaded["ready"] = True
         return _skills_loaded["reg"]
 
+    def _registry_for_skill(name: str):
+        if _skills_loaded["ready"]:
+            return _skills_loaded["reg"]
+        from core.assets.clawsgo_local import register_workflows
+        from skills.router_registry import SkillRouterRegistry
+
+        # 单个内置示例只加载自身依赖，通用技能仍通过完整注册表查询。
+        registry = SkillRouterRegistry()
+        if register_workflows(registry, name=name):
+            return registry
+        return _ensure_skills()
+
     def _ensure_telemetry():
         if not _telemetry_loaded["ready"]:
             with _telemetry_lock:
@@ -679,7 +691,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
     @app.get("/api/skills/info/{name}")
     def skill_info(name: str):
         """查看 skill 详情。不存在时返回规范 404 JSONResponse。"""
-        reg = _ensure_skills()
+        reg = _registry_for_skill(name)
         metadata = reg.get_metadata(name)
         if "error" in metadata:
             return JSONResponse({"error": metadata["error"]}, status_code=404)
@@ -695,7 +707,7 @@ def _register_module_routes(app, *, specs: Optional[Tuple[ModuleSpec, ...]] = No
                 status_code=403,
                 detail=f"技能 {name} 具有写盘或命令执行权限，默认禁止通过 API 直接执行",
             )
-        reg = await asyncio.to_thread(_ensure_skills)
+        reg = await asyncio.to_thread(_registry_for_skill, name)
         result = await asyncio.to_thread(reg.dispatch, name, payload)
         return result
 
