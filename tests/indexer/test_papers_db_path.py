@@ -109,11 +109,10 @@ def test_索引命令与检索共用指定论文库(monkeypatch, tmp_path, capsy
             ("paper-0", 0, "Keep this chunk", "Intro", 3),
         )
 
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    pipeline.rebuild(papers_dir=str(empty))
+    monkeypatch.setattr(pipeline, "_embed", lambda texts: [[0.1] * 4 for _ in texts])
+    pipeline.rebuild(papers_dir=str(no_meta_title_pdf.parent))
     with closing(connect(str(selected))) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] > 0
     with closing(connect(str(default))) as conn:
         assert conn.execute("SELECT text FROM chunks").fetchone()[0] == "Keep this chunk"
 

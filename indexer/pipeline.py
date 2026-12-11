@@ -13,6 +13,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -236,10 +237,11 @@ def _author_list(fields: dict) -> List[str]:
 
 
 def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
-              embed: bool = True) -> Tuple[str, int]:
+              embed: bool = True, *, commit: bool = True) -> Tuple[str, int]:
     """单文件索引：解析 → 切块 → embedding → 入库。返回 (paper_id, chunk 数)。
 
     embed=False 时跳过 embedding，只建 FTS 全文索引。
+    commit=False 时由调用方管理事务，例如全库重建。
     用于「库里 0 个向量」的情况：那时每个 chunk 走一次
     ollama `/api/embeddings`（timeout=120）纯就是白跑，而 FTS 不需要向量，
     论文一根下去就能被搜到。
@@ -336,7 +338,8 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
         meta["index_state"] = "no_text_layer"
         conn.execute("UPDATE papers SET meta_json=? WHERE id=?",
                      (json.dumps(meta), pid))
-        conn.commit()
+        if commit:
+            conn.commit()
         raise NoTextLayerError(pdf_path, len(text or ""))
 
     conn.execute("UPDATE papers SET meta_json=? WHERE id=?",
@@ -403,7 +406,8 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
         #   对齐后那条查询从「全扫索引」变成「索引查找」：0.392 → 0.020 s）。
         #   ⚠ 中文按字分段后才能被 FTS 命中 —— 分段在助手内部做（口径只有一处）。
         fts_insert_chunk(conn, cid, ctext, pid)
-    conn.commit()
+    if commit:
+        conn.commit()
     return pid, len(chunks)
 
 
@@ -444,25 +448,30 @@ def scan_and_index(papers_dir: str = "workspace/papers", db_path: Optional[str] 
 
 
 def rebuild(db_path: Optional[str] = None, papers_dir: str = "workspace/papers"):
-    """全量重建：清空 chunks/embeddings/fts 后重索引（papers 元数据保留）。"""
+    """在同一事务中重建正文索引，失败时保留原索引。"""
+    pdfs = sorted(pdf for pdf in Path(papers_dir).rglob("*.pdf") if pdf.is_file())
+    if not pdfs:
+        raise ValueError(f"重建目录 {papers_dir} 中没有 PDF")
+
     db_path = str(Path(current_db_path()).absolute()) if db_path is None else db_path
-    conn = connect(db_path)
-    try:
+    total_chunks = 0
+    with closing(connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         if fts_is_external(conn):
-            # external content 形状下直接 DELETE 会回内容表扫描，内容缺失/不同步时
-            # 既清不掉幽灵行也可能报 malformed；必须先发 FTS5 `delete-all` 命令清空倒排索引，
-            # 再删 embeddings / chunks。
-            fts_tbl = "chunks_fts"
-            conn.execute("INSERT INTO %s(%s) VALUES('delete-all')" % (fts_tbl, fts_tbl))
+            # 外部内容 FTS 必须在删除正文前清空倒排索引。
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('delete-all')")
         else:
             conn.execute("DELETE FROM chunks_fts")
         conn.execute("DELETE FROM embeddings")
         conn.execute("DELETE FROM chunks")
-        conn.commit()
-    finally:
-        conn.close()
-    print("已清空索引，开始重建...")
-    scan_and_index(papers_dir, db_path)
+        for pdf in pdfs:
+            path = str(pdf)
+            try:
+                _, chunks = index_pdf(conn, path, paper_id=_pair_id(path), commit=False)
+            except Exception as exc:
+                raise RuntimeError(f"无法重建 {pdf.name}：{exc}") from exc
+            total_chunks += chunks
+    print(f"重建完成：{len(pdfs)} 篇论文 · {total_chunks} 个正文块")
 
 
 def stats(db_path: Optional[str] = None):
@@ -503,7 +512,11 @@ def main():
     if args.stats:
         stats(db_path)
     elif args.rebuild:
-        rebuild(db_path)
+        try:
+            rebuild(db_path)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            print(f"重建索引失败：{exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.file:
         conn = connect(db_path)
         try:
