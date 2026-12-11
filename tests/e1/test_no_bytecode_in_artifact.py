@@ -70,7 +70,7 @@ def test_产物里一个字节码都不许有():
     if not RESOURCES.is_dir():
         if os.environ.get("ASSISTANT_RELEASE_APP_PATH"):
             pytest.fail(f"指定产物缺少Resources: {APP}")
-        pytest.skip("产物不存在，先 ./packaging/macos/build_app.sh")
+        pytest.skip("产物不存在，先 ./packaging/macos/build_electron_app.sh")
     bad_pyc = [p for p in RESOURCES.rglob("*.pyc")]
     bad_dir = [p for p in RESOURCES.rglob("__pycache__") if p.is_dir()]
     assert not bad_pyc, (
@@ -184,22 +184,24 @@ def dirty_tree(tmp_path):
     sk = tmp_path / "skills"
     (sk / "__pycache__").mkdir(parents=True)
     (sk / "tests" / "__pycache__").mkdir(parents=True)
-    fe = tmp_path / "app" / "frontend" / "js"
-    fe.mkdir(parents=True)
-    (fe / "chat.js").write_text("window.__probe = 1;\n", encoding="utf-8")
+    research = sk / "research"
+    research.mkdir()
+    assets = tmp_path / "app" / "assets"
+    assets.mkdir()
     # 该留的
-    (sk / "pdf_parser.py").write_text("SKILL_VERSION = '1.5.0'\n", encoding="utf-8")
-    (sk / "pdf_parser.yaml").write_text("name: pdf_parser\n", encoding="utf-8")
+    (assets / "icon.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>\n', encoding="utf-8")
+    (research / "pdf_parser.py").write_text("SKILL_VERSION = '1.5.0'\n", encoding="utf-8")
+    (research / "pdf_parser.yaml").write_text("name: pdf_parser\n", encoding="utf-8")
     (sk / "tests" / "test_pdf_parser.py").write_text("def test_x(): pass\n", encoding="utf-8")
     # 该剔的
     (sk / "__pycache__" / "pdf_parser.cpython-311.pyc").write_bytes(b"\x00\x01fake")
     (sk / "__pycache__" / "router.cpython-311.pyc").write_bytes(b"\x00\x01fake")
     (sk / "tests" / "__pycache__" / "test_pdf_parser.cpython-311-pytest-9.1.1.pyc").write_bytes(b"\xfake")
     # ⚠ `.DS_Store` 要种在**某个 DATA_DIR 里面**。第一版种在 `app/` 下，
-    #   而 DATA_DIRS 列的是 `app/frontend` / `app/assets` …，`app` 本身
+    #   而 DATA_DIRS 列的是 `app/assets` 等子目录，`app` 本身
     #   不在列表里 ⇒ walk 根本走不到 ⇒ 判据恒绿（变异 M4 就是这么溜过去的）。
     (sk / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
-    (fe / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    (assets / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
     # ⚠ **`__pycache__` 里放一个非 .pyc 文件**。
     #   目录过滤与后缀过滤本来**冗余**：只要后缀过滤在，`__pycache__` 里的
     #   `.pyc` 就进不来 ⇒ 断言「产物里没有 .pyc」根本看不见目录过滤，
@@ -207,7 +209,7 @@ def dirty_tree(tmp_path):
     (sk / "__pycache__" / "notes.txt").write_text("not bytecode\n", encoding="utf-8")
     # ⚠ **不在 `__pycache__` 里的野字节码**：让后缀过滤单独可测（理由同上）。
     (sk / "stray.pyc").write_bytes(b"\x00\x01stray")
-    (fe / "leftover.pyc").write_bytes(b"\x00\x01stray")
+    (assets / "leftover.pyc").write_bytes(b"\x00\x01stray")
     return tmp_path
 
 
@@ -215,7 +217,7 @@ def test_spec真的剔掉字节码而留下真源码(dirty_tree):
     datas = _collect_datas_via_spec(dirty_tree)
     assert datas, "spec 一个数据文件都没收 —— 判据的取法坏了"
 
-    names = [os.path.relpath(src, str(dirty_tree)) for src, _ in datas]
+    names = [Path(src).relative_to(dirty_tree).as_posix() for src, _ in datas]
     kept = [n for n in names if n.endswith(".pyc") or "__pycache__" in n
             or n.endswith(".DS_Store")]
     assert not kept, (
@@ -232,18 +234,14 @@ def test_spec真的剔掉字节码而留下真源码(dirty_tree):
         "所以只看「没有 .pyc」发现不了这一层坏掉）"
     )
     assert "skills/stray.pyc" not in names and \
-        "app/frontend/js/leftover.pyc" not in names, (
+        "app/assets/leftover.pyc" not in names, (
         "后缀过滤失效了：不在 __pycache__ 里的野字节码被收了进来"
     )
     # ⚠ 负控：**必须证明它真的在收**。
     #   只断言「没有 .pyc」的话，一棵空树也能过。
-    #   ⚠ 取的是 `app/frontend/js/chat.js` 而不是 `app/app.py` ——
-    #     DATA_DIRS 里列的是 `app/frontend` / `app/assets` …，
-    #     `app/app.py` 是 PyInstaller 的**入口**，只进 PYZ，不进 datas。
-    #     第一次写成 `app/app.py` 时它报「漏收了」，那是我的负控写错了，
-    #     不是 spec 过滤过头。
+    # `app/assets/icon.svg` 是 DATA_DIRS 中的资源，`app/app.py` 是 PyInstaller 入口。
     for must in ("skills/research/pdf_parser.py", "skills/research/pdf_parser.yaml",
-                 "skills/tests/test_pdf_parser.py", "app/frontend/js/chat.js"):
+                 "skills/tests/test_pdf_parser.py", "app/assets/icon.svg"):
         assert must in names, f"spec 把该收的 {must} 漏掉了 —— 过滤过头了：{sorted(names)[:20]}"
 
 
@@ -266,5 +264,6 @@ def test_spec的排除表不许被改空():
 def test_spec_excludes_machine_registry_cache_without_dropping_source(dirty_tree):
     (dirty_tree/'skills/registry.json').write_text('{"metadata":{"local":"cache"}}')
     (dirty_tree/'skills/registry.yaml').write_text('skills: []')
-    names=[os.path.relpath(src,str(dirty_tree)) for src,_ in _collect_datas_via_spec(dirty_tree)]
+    names = [Path(src).relative_to(dirty_tree).as_posix()
+             for src, _ in _collect_datas_via_spec(dirty_tree)]
     assert 'skills/registry.json' not in names and 'skills/registry.yaml' in names
