@@ -292,20 +292,6 @@ def test_ok_与_skipped_不发事件():
             % (rstat,))
 
 
-def test_前端接了这个事件():
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text(encoding="utf-8")
-    assert "local_search_status" in js
-    assert "renderLocalSearchStatus" in js
-
-
-def test_前端必须分情况_不能一句话打发():
-    """「库里没有这篇」是正常结果，「库不存在」是故障，
-    用户要做的下一步完全不同。"""
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text(encoding="utf-8")
-    for st in ("no_db", "no_index", "error", "empty"):
-        assert st in js, "缺少 %s 的文案" % st
-
-
 # ────────── B4：索引没建 与 库里没这篇 必须分得开 ──────────
 #
 # 检索器里 _fts_exact / _fts_relaxed 的 `except Exception: return []`

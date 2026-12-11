@@ -69,7 +69,9 @@ steps:
         return run_workflow(path, params, llm=model, **kw)
     monkeypatch.setattr(chat, '_run_workflow_by_name', runner)
     clear_pending()
-    app = FastAPI(); c7.register_workflow_routes(app)
+    app = FastAPI()
+    c7.register_workflow_routes(app)
+    chat.register_chat_routes(app)
     try:
         with TestClient(app) as client:
             yield client, model, runner, store
@@ -177,17 +179,70 @@ def test_actual_chat_sse_persists_run_reference_and_complete_summary(wired, monk
     assert saved['workflows'] == [{'run_id':final['run_id'], 'name':'probe'}]
 
 
-def test_chat_hold_persists_same_future_handle_without_execution(wired, monkeypatch):
-    _, model, _, store = wired
-    monkeypatch.setattr(chat, 'route', lambda *a: RouteDecision(False,None,{},confidence=.4,tentative_name='probe'))
+@pytest.mark.parametrize("route_would_execute", [False, True])
+def test_chat_hold_persists_then_runs_only_after_confirmation(wired, monkeypatch, route_would_execute):
+    client, model, _, store = wired
     import workflows.compose as compose
-    monkeypatch.setattr(compose, 'build_plan', lambda *a, **k: Plan(template='probe',template_exists=True,needs_confirmation=True))
-    async def go(): return [parse(raw) async for raw in chat.stream_chat_response('held', '查科研论文')]
-    events = asyncio.run(go())
-    card = next(e for e in events if e['type'] == 'workflow_routing' and e.get('plan_id'))
-    ref = store.load('held')['messages'][-1]['workflows'][0]
-    assert ref['run_id'] == card['run_id'] and ref['plan']['plan_id'] == card['plan_id']
-    assert model.calls == [] and not any(e['type'] == 'workflow_result' for e in events)
+
+    decision = RouteDecision(route_would_execute, 'probe' if route_would_execute else None,
+                             {}, confidence=.4, tentative_name='probe')
+    monkeypatch.setattr(chat, 'route', lambda *a: decision)
+    item = PlanStep('topic', '研究主题', '本地证据')
+    monkeypatch.setattr(compose, 'build_plan', lambda *a, **k: Plan(
+        template='probe', template_exists=True, needs_confirmation=True, items=[item],
+    ))
+    prompt = {}
+
+    def capture(messages, *, context_text, **kwargs):
+        prompt.update(message=messages[-1]['content'], context=context_text)
+        return iter([{'text': '等待人工确认'}])
+
+    monkeypatch.setattr(chat, 'iter_reply_deltas', capture)
+    response = client.post('/api/chat/stream', json={
+        'session_id': 'held', 'message': '查科研论文', 'thinking': 'max', 'web_search': False,
+    })
+    assert response.status_code == 200
+    assert response.headers['content-type'].startswith('text/event-stream')
+    events = [parse(line.encode()) for line in response.text.splitlines() if line.startswith('data:')]
+    hold, = [event for event in events if event['type'] == 'workflow_hold']
+    routing, = [event for event in events
+                if event['type'] == 'workflow_routing' and event.get('awaiting_confirm')]
+    ref, = store.load('held')['messages'][-1]['workflows']
+    assert not any(e['type'] in ('workflow_progress', 'workflow_result') for e in events)
+    assert model.calls == []
+    assert '没有执行' in prompt['context'] and '研究主题=本地证据' in prompt['context']
+    assert '不要编造' in prompt['message']
+
+    model.release.set()
+    accepted = client.post('/api/workflows/confirm', json={'plan_id': hold['plan_id'], 'async': True}).json()
+    assert accepted['status'] == 'accepted'
+    assert accepted['run_id'] == routing['run_id'] == ref['run_id']
+    assert hold['run_id'] == accepted['run_id']
+    assert hold['name'] == ref['name'] == 'probe'
+    assert hold['plan_id'] == routing['plan_id'] == ref['plan']['plan_id']
+    assert hold['items'] == routing['items'] == [item.to_dict()]
+    assert client.post('/api/workflows/confirm', json={'plan_id': hold['plan_id']}).json()['status'] == 'error'
+    final = wait_done(client, ref['run_id'])
+    assert final['status'] == 'ok'
+    assert model.calls == ['先完成', '慢步骤', '后续步骤']
+
+
+def test_bad_confirmation_keeps_plan_available_for_valid_request(wired):
+    client, model, _, _ = wired
+    pid = hold_plan(Plan(template='probe', template_exists=True), run_id='original')
+    for invalid in (
+        {'run_id': 'another-run'},
+        {'run_id': '../invalid'},
+        {'overrides': []},
+        {'auto_approve': 'false'},
+        {'interactive_human': True},
+    ):
+        reply = client.post('/api/workflows/confirm', json={'plan_id': pid, **invalid})
+        assert reply.json()['status'] == 'error', reply.json()
+        assert model.calls == []
+    model.release.set()
+    result = client.post('/api/workflows/confirm', json={'plan_id': pid}).json()
+    assert result['status'] == 'ok' and result['run_id'] == 'original'
 
 
 def test_hold_failure_does_not_bypass_confirmation(wired, monkeypatch):
@@ -195,7 +250,7 @@ def test_hold_failure_does_not_bypass_confirmation(wired, monkeypatch):
     monkeypatch.setattr(chat, 'route', lambda *a: RouteDecision(True,'probe',{},confidence=.99))
     import workflows.compose as compose
     monkeypatch.setattr(compose,'build_plan',lambda *a,**k: Plan(template='probe',template_exists=True,needs_confirmation=True))
-    def fail(*a): raise RuntimeError('确认账本不可用')
+    def fail(*a, **kwargs): raise RuntimeError('确认账本不可用')
     monkeypatch.setattr(compose,'hold_plan',fail)
     async def go(): return [parse(raw) async for raw in chat.stream_chat_response('hold_fail','查科研论文')]
     events = asyncio.run(go())

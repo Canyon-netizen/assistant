@@ -52,7 +52,7 @@ class Service:
         self.use_vector = use_vector
         self._paper_add_times: list[float] = []
         self._paper_add_lock = threading.Lock()
-        self.retriever = PaperRetriever(db_path=self.papers_db)
+        self.retriever = PaperRetriever(db_path=self.papers_db, require_existing=True)
         self.router_config = str(Path(data_path("router", "config.json")
                                       if router_config is None else router_config).resolve())
 
@@ -77,7 +77,9 @@ class Service:
                 if name == "notes_get" and arguments.get("project_id") is not None:
                     arguments["conn"] = None
                 elif name not in ("memory_search", "memory_write", "meeting_pptx_revise"):
-                    arguments["conn"] = stack.enter_context(closing(connect(self.papers_db, ensure_schema=False)))
+                    arguments["conn"] = stack.enter_context(closing(connect(
+                        self.papers_db, ensure_schema=False, require_existing=name == "papers_search",
+                    )))
                 if name in ("papers_search", "papers_recommend"):
                     arguments.update(retriever=self.retriever, use_vector=self.use_vector)
                 if name == "papers_search":
@@ -91,6 +93,10 @@ class Service:
             raise ToolError(str(exc)) from exc
         except sqlite3.OperationalError as exc:
             error = str(exc)
+            if name == "papers_search" and not Path(self.papers_db).exists():
+                status = "task_error"
+                error = "论文库文件不存在。请恢复已配置的论文库，或导入论文后重试。"
+                raise ToolError(error) from exc
             if any(keyword in error.lower() for keyword in _RETRYABLE_SQLITE_ERRORS):
                 status = "infra_error"
                 raise ToolError(f"基础设施错误：{exc}，可以重试") from exc
@@ -125,6 +131,7 @@ class Service:
         scope.papers 给出每篇论文的状态。opening_excerpt 是论文开篇，不是问题命中；
         missing 是库里没有该 ID，no_excerpt 是存在但没有命中或可用开篇。
         有候选被剔除时，filtered_chunks 给出参考文献段与纯引文块的数量。
+        search_status 存在时，请向用户说明其中的限制。索引缺失或查询不可用时无法确认没有匹配论文。
         """
         return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail, paper_ids=paper_ids)
 

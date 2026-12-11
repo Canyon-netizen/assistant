@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.backend import workflows_api as c7
 from workflows import run_workflow, RunHistory
 from workflows.control import request_stop, control_snapshot
+from workflows.compose import Plan, hold_plan
 from workflows.history import TERMINAL
 
 SOURCE = '''name: review_lab
@@ -99,6 +100,22 @@ def test_waiting_uses_real_resolved_values_no_future_execution_and_no_default_pr
     assert control_snapshot('review-run') is None
     c7._RUN_PROGRESS.clear(); assert client.get('/api/workflows/runs/review-run').json()['steps']==result['steps']
 
+def test_confirmed_chat_plan_can_still_wait_at_a_human_step(setup):
+    client, _, registry, started = setup
+    run_id = 'held-gate'
+    started.append(run_id)
+    plan_id = hold_plan(Plan(template='review_lab', template_exists=True), run_id=run_id)
+    accepted = client.post('/api/workflows/confirm', json={
+        'plan_id': plan_id, 'async': True, 'interactive_human': True,
+    }).json()
+    assert accepted['status'] == 'accepted' and accepted['run_id'] == run_id
+    live = poll(client, run_id, lambda run: run.get('approval') is not None)
+    assert len(registry.calls) == 1 and live['steps'][2]['status'] == 'pending'
+    assert decide(client, run_id, live['approval'], False).status_code == 200
+    assert final(client, run_id)['steps'][2]['status'] == 'skipped'
+    assert len(registry.calls) == 1
+
+
 def test_reject_cannot_be_bypassed_by_skip_policy(setup):
     client,_,registry,_=setup; a=start(setup)['approval']
     assert decide(client,'review-run',a,False).status_code==200
@@ -148,7 +165,8 @@ def test_expired_confirmation_is_failed_without_future_calls(setup):
     assert len(registry.calls)==1 and decide(client,'review-run',a,True).status_code==409
 
 @pytest.mark.parametrize('options',[{'interactive_human':'false'},{'interactive_human':1},{'interactive_human':None},
-    {'interactive_human':True},{'interactive_human':True,'async':True,'auto_approve':True}])
+    {'interactive_human':True},{'interactive_human':True,'async':True,'auto_approve':True},
+    {'auto_approve':'false'}, {'auto_approve':1}])
 def test_invalid_mode_is_rejected_before_dependencies_or_history(setup,monkeypatch,options):
     client,path,registry,_=setup
     def forbidden(): pytest.fail('无效选项不得组装依赖')

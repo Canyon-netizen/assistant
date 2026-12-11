@@ -186,6 +186,10 @@ def test_真库抽样里产品档位与判据口径一致(real_grading):
             "SELECT paper_id, COUNT(*) FROM chunks GROUP BY paper_id"
         ).fetchall()
         counts = {r[0]: r[1] for r in rows}
+        has_receipts = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='paper_index_content'"
+        ).fetchone()
+        certified = dict(conn.execute("SELECT paper_id, grade FROM paper_index_content")) if has_receipts else {}
         ids = list(counts)
         rnd = random.Random(20261020)
         sample = rnd.sample(ids, min(25, len(ids)))
@@ -194,7 +198,7 @@ def test_真库抽样里产品档位与判据口径一致(real_grading):
 
     for pid in sample:
         d = _payload(pid)
-        want = _grade_of(counts[pid])
+        want = certified.get(pid, _grade_of(counts[pid]))
         assert d.get("body_grade") == want, (
             "%s：%d 块应是 %r，产品给 %r" % (pid, counts[pid], want,
                                           d.get("body_grade")))

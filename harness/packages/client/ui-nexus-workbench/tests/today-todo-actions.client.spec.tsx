@@ -60,7 +60,7 @@ it('keeps the selected deadline on error and retries the same timestamp with its
   fireEvent.change(input, { target: { value: newDeadline } })
   fireEvent.click(save)
 
-  expect((await view.findByRole('alert')).textContent).toBe(en['home.todoUpdateFailed'])
+  expect((await view.findByText(en['home.todoUpdateFailed'])).getAttribute('role')).toBe('alert')
   expect(input).toHaveProperty('value', newDeadline)
   await waitFor(() => expect(save).toHaveProperty('disabled', false))
   fireEvent.click(save)

@@ -11,6 +11,8 @@ import {
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import type { OpenProjectReadingSession } from '../project-reading-session.ts'
 import type { ProjectTaskFocus } from '../project-tasks-api.ts'
+import { ProjectObjectiveEditor } from './ProjectObjectiveEditor.tsx'
+import { ResearchArtifactsPanel } from './ResearchArtifactsPanel.tsx'
 import { ProjectRuntimePanel } from './ProjectRuntimePanel.tsx'
 import { ProjectTasksPanel } from './ProjectTasksPanel.tsx'
 import { ProjectPaperShelfPanel } from './ProjectPaperShelfPanel.tsx'
@@ -47,6 +49,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
   const [title, setTitle] = useState('')
   const [stage, setStage] = useState('literature')
   const [objective, setObjective] = useState('')
+  const [objectiveEdit, setObjectiveEdit] = useState<{ id: string; revision: number; objective: string }>()
   const [loadStatus, setLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [showArchived, setShowArchived] = useState(Boolean(target))
   const [selected, setSelected] = useState(target?.projectId)
@@ -57,6 +60,7 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
   const [openShelf, setOpenShelf] = useState<string | null>(null)
   const [openTasks, setOpenTasks] = useState<string | null>(taskFocus?.projectId ?? null)
   const [openRuntime, setOpenRuntime] = useState<string | null>(null)
+  const [openArtifacts, setOpenArtifacts] = useState<string | null>(null)
 
   const loadAll = useCallback(async () => {
     const sequence = ++loadSequence.current
@@ -123,6 +127,21 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
     void change(async () => { await updateResearchProject(project.id, request, fetcher) })
   }
 
+  function openObjectiveEditor(project: NexusResearchProjectItem): void {
+    if (project.revision === undefined || changing || project.status === 'archived') return
+    setObjectiveEdit({ id: project.id, revision: project.revision, objective: project.objective ?? '' })
+  }
+
+  async function saveObjective(e: FormEvent, project: NexusResearchProjectItem): Promise<void> {
+    e.preventDefault()
+    const edit = objectiveEdit
+    if (changing || !edit || edit.id !== project.id || edit.revision !== project.revision || project.status === 'archived') return
+    await change(async () => {
+      await updateResearchProject(project.id, { objective: edit.objective.trim(), revision: edit.revision }, fetcher)
+      setObjectiveEdit(undefined)
+    })
+  }
+
   function stageName(value: string): string {
     const known = DEFAULT_STAGES.find(item => item === value)
     return known ? t(`projects.stage.${known}`) : value
@@ -162,15 +181,8 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
             {t('projects.createBtn')}
           </button>
         </div>
-        <input
-          className={css.formInput}
-          type="text"
-          value={objective}
-          maxLength={3000} disabled={changing}
-          aria-label={t('projects.newObjectivePlaceholder')}
-          onChange={e => setObjective(e.target.value)}
-          placeholder={t('projects.newObjectivePlaceholder')}
-        />
+        <ProjectObjectiveEditor key={JSON.stringify([title, stage])} title={title} stage={stage}
+          objective={objective} onChange={setObjective} disabled={changing} fetcher={fetcher} t={t} />
       </form>
       <label className={css.toggleRow}>
         <input type="checkbox" checked={showArchived} disabled={changing}
@@ -202,6 +214,11 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
                 {proj.objective && <p className={css.excerpt}>{proj.objective}</p>}
               </div>
               <div className={css.cardActions}>
+                {proj.status !== 'archived' && proj.revision !== undefined && objectiveEdit?.id !== proj.id && (
+                  <button type="button" className={css.btn} disabled={changing} onClick={() => openObjectiveEditor(proj)}>
+                    {t('projects.objectiveEdit')}
+                  </button>
+                )}
                 <button type="button" className={clsx(css.btn, css.btnPrimary)} aria-expanded={selected === proj.id}
                   onClick={() => setSelected(previous => previous === proj.id ? undefined : proj.id)}>
                   {t('projects.planEntry')}
@@ -230,6 +247,10 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
                   aria-controls={openRuntime === proj.id ? 'project-runtime-' + proj.id : undefined}
                   onClick={() => setOpenRuntime(openRuntime === proj.id ? null : proj.id)}>
                   {t('runtime.title')}
+                </button>
+                <button type="button" className={css.btn} aria-expanded={openArtifacts === proj.id}
+                  onClick={() => setOpenArtifacts(current => current === proj.id ? null : proj.id)}>
+                  {t('artifacts.project')}
                 </button>
                 <button
                   type="button"
@@ -262,6 +283,24 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
             {openRuntime === proj.id && (
               <ProjectRuntimePanel key={proj.id} projectId={proj.id} fetcher={fetcher} t={t} />
             )}
+            {objectiveEdit?.id === proj.id && (
+              <form className={css.detailDrawer} onSubmit={e => { void saveObjective(e, proj) }}>
+                <ProjectObjectiveEditor key={JSON.stringify([proj.id, proj.title, proj.stage, proj.revision])}
+                  projectId={proj.id} title={proj.title} stage={proj.stage || 'literature'}
+                  objective={objectiveEdit.objective} disabled={changing || proj.status === 'archived'}
+                  onChange={value => setObjectiveEdit({ ...objectiveEdit, objective: value })} fetcher={fetcher} t={t} />
+                {objectiveEdit.revision !== proj.revision && <p role="status">{t('projects.objectiveRevisionChanged')}</p>}
+                <div className={css.cardActions}>
+                  <button type="submit" className={clsx(css.btn, css.btnPrimary)}
+                    disabled={changing || objectiveEdit.revision !== proj.revision || proj.status === 'archived'}>
+                    {t('projects.objectiveSave')}
+                  </button>
+                  <button type="button" className={css.btn} disabled={changing} onClick={() => setObjectiveEdit(undefined)}>
+                    {t('projects.objectiveClose')}
+                  </button>
+                </div>
+              </form>
+            )}
             {openShelf === proj.id && (
               <ProjectPaperShelfPanel
                 id={'project-paper-shelf-' + proj.id}
@@ -271,6 +310,9 @@ export function ProjectsTab({ fetcher, onStartChat, onOpenReadingSession, onExpl
                 fetcher={fetcher}
                 t={t}
               />
+            )}
+            {openArtifacts === proj.id && (
+              <ResearchArtifactsPanel project={{ id: proj.id, revision: proj.revision }} fetcher={fetcher} t={t} />
             )}
             {selected === proj.id && <ProjectPlansPanel projectId={proj.id}
               initialPlanId={target?.projectId === proj.id ? target.planId : undefined}

@@ -58,6 +58,7 @@ import {
   type NexusSubagentsOverviewResponse,
   type NexusSubmissionCheckItem,
   type NexusSuperAgentOverviewResponse,
+  type NexusWorkflowApproval,
   type NexusWorkflowRunItem,
   type NexusWorkflowSummaryItem,
 } from '@nexus/dsh-host-nexus-bridge/shared'
@@ -153,7 +154,13 @@ export async function fetchPapers(
     }
     return ranked
   }
-  if (!text) return fetchScope()
+  if (!text) {
+    const list = await fetchScope()
+    if (list.degraded && !list.papers?.length) {
+      throw new NexusApiError(503, 'paper-library-unavailable', 'The local paper library could not be read')
+    }
+    return list
+  }
 
   const results = await Promise.allSettled([fetchScope('metadata'), fetchScope()])
   const groups = results.map(result => result.status === 'fulfilled' ? result.value.papers ?? [] : [])
@@ -612,9 +619,38 @@ export async function createResearchProject(
   return readJson<{ project: NexusResearchProjectItem }>(res)
 }
 
+export interface ProjectObjectiveDraft {
+  readonly status: 'ok'
+  readonly objective: string
+  readonly highlights: readonly string[]
+  readonly provider: string
+  readonly model: string
+}
+
+export async function generateProjectObjective(
+  payload: { draft_text: string; title: string; stage: string; project_id?: string },
+  fetcher: Fetcher,
+  signal: AbortSignal,
+): Promise<ProjectObjectiveDraft> {
+  const response = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects/objective-draft`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  const draft = await readJson<ProjectObjectiveDraft>(response)
+  if (draft?.status !== 'ok' || typeof draft.objective !== 'string' || !draft.objective.trim()
+    || draft.objective.length > 3000 || !Array.isArray(draft.highlights)
+    || draft.highlights.some(item => typeof item !== 'string')
+    || typeof draft.provider !== 'string' || typeof draft.model !== 'string') {
+    throw new NexusApiError(502, 'invalid-objective-draft', 'Invalid objective draft')
+  }
+  return draft
+}
+
 export async function updateResearchProject(
   projectId: string,
-  patch: { stage?: string; status?: string },
+  patch: { stage?: string; status?: string; objective?: string; revision?: number },
   fetcher: Fetcher = fetch,
 ): Promise<Record<string, unknown>> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/research-projects/${encodeURIComponent(projectId)}`, {
@@ -1052,22 +1088,54 @@ export async function fetchWorkflows(
   return readJson<{ templates?: readonly NexusWorkflowSummaryItem[]; workflows?: readonly NexusWorkflowSummaryItem[] }>(res)
 }
 
-export async function fetchWorkflowRuns(fetcher: Fetcher = fetch): Promise<{ runs: readonly NexusWorkflowRunItem[] }> {
-  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs`, { headers: { accept: 'application/json' } })
+export async function fetchWorkflowRuns(
+  fetcher: Fetcher = fetch, status?: 'pending' | 'running',
+): Promise<{ runs: readonly NexusWorkflowRunItem[] }> {
+  const query = status === undefined ? '' : `?status=${status}&limit=100`
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs${query}`, { headers: { accept: 'application/json' } })
   return readJson<{ runs: readonly NexusWorkflowRunItem[] }>(res)
+}
+
+export async function fetchWorkflowRun(
+  runId: string,
+  fetcher: Fetcher = fetch,
+  signal?: AbortSignal,
+): Promise<NexusWorkflowRunItem> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs/${encodeURIComponent(runId)}`, {
+    headers: { accept: 'application/json' }, signal: signal ?? null,
+  })
+  const run = await readJson<NexusWorkflowRunItem>(res)
+  if (run?.run_id !== runId || typeof run.status !== 'string') {
+    throw new NexusApiError(502, 'invalid-workflow-run', 'Invalid workflow run status')
+  }
+  return run
+}
+
+export async function decideWorkflowApproval(
+  runId: string, approval: NexusWorkflowApproval, approved: boolean, fetcher: Fetcher,
+): Promise<void> {
+  const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/runs/${encodeURIComponent(runId)}/approval`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ step_id: approval.step_id, request_id: approval.request_id, approved }),
+  })
+  const receipt = await readJson<{ status: string; run_id: string }>(res)
+  if (receipt?.status !== 'decision_received' || receipt.run_id !== runId) {
+    throw new NexusApiError(res.status, 'invalid-workflow-decision', 'Invalid workflow approval receipt.')
+  }
 }
 
 export async function runWorkflowByName(
   name: string,
   params: Record<string, unknown>,
   fetcher: Fetcher = fetch,
-): Promise<Record<string, unknown>> {
+): Promise<NexusWorkflowRunItem> {
   const res = await fetcher(`${NEXUS_API_PREFIX_ROUTE}/workflows/${encodeURIComponent(name)}/run`, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ params, async: true }),
+    body: JSON.stringify({ params, async: true, interactive_human: true }),
   })
-  return readJson<Record<string, unknown>>(res)
+  return readJson<NexusWorkflowRunItem>(res)
 }
 
 export async function stopWorkflowRun(runId: string, fetcher: Fetcher = fetch): Promise<Record<string, unknown>> {

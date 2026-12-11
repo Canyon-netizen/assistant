@@ -17,7 +17,7 @@ export function PaperSearchEvidence({ hit, expanded, t }: Props) {
       <p className={expanded ? css.fullAbstract : css.excerpt}>
         {hit.text}{hit.truncated && '…'}
       </p>
-      {hit.quotable === false && <span className={css.meta}>{t('papers.hitCheckOriginal')}</span>}
+      {hit.quotable !== true && <span className={css.meta}>{t('papers.hitCheckOriginal')}</span>}
       {context && (
         <>
           <span className={css.meta}>

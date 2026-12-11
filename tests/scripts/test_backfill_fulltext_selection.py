@@ -204,3 +204,21 @@ def test_D4_真库上脚本报的待补数必须与实况相符() -> None:
     assert got == want, (
         "选篇取出 %d 篇，而按 `chunk_basis='api'` 数的真库实况是 **%d** 篇 ⇒ ⇒ "
         "**两个数必须对上** ⇒ ⇒ 这就是「有块 ≠ 有正文」那个病" % (got, want))
+
+
+def test_fulltext_dry_run_does_not_migrate_a_legacy_database(tmp_path):
+    from contextlib import closing
+
+    db_path = _小库(tmp_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        for suffix in ("insert", "update", "delete"):
+            conn.execute("DROP TRIGGER paper_index_content_chunks_" + suffix)
+        conn.execute("DROP TABLE paper_index_content")
+        conn.commit()
+    before = db_path.read_bytes()
+    result = subprocess.run(
+        [sys.executable, "-B", str(SCRIPT), "--db", str(db_path), "--dry-run"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    assert db_path.read_bytes() == before

@@ -58,6 +58,7 @@ import json
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Dict
 
@@ -203,18 +204,16 @@ def main() -> int:
     args = ap.parse_args()
 
     db_path = Path(args.db) if args.db else data_root() / "papers.db"
-    from db import connect
-    conn = connect(str(db_path), ensure_schema=True)
-
-    total, done_before = _current_stats(conn)
-    pending = select_pending(conn, args.limit or None)
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        total, done_before = _current_stats(conn)
+        pending = select_pending(conn, args.limit or None)
+        bk = _basis_breakdown(conn)
 
     def log(msg):
         if not args.json:
             print(msg, flush=True)
 
     log("库 %s" % db_path)
-    bk = _basis_breakdown(conn)
     log("arXiv 论文 %d 篇 = 有正文（`chunk_basis='fulltext'`）**%d**"
         " + 只有摘要（`'api'`）**%d** + 未标档（缺失）**%d**"
         % (total, bk["fulltext"], bk["api"], bk["unmarked"]))
@@ -254,6 +253,8 @@ def main() -> int:
         return 3
     log("  已备份 → %s" % bak)
 
+    from db import connect
+    conn = connect(str(db_path), ensure_schema=True)
     t0 = time.time()
     got_text = chunks_written = 0
     failures: list = []
@@ -273,7 +274,7 @@ def main() -> int:
             text = texts.get(base_arxiv_id(pid)) or texts.get(pid)
             if not text or not str(text).strip():
                 continue
-            n = _replace_chunks(conn, pid, str(text), args.embed)
+            n = _replace_chunks(conn, pid, str(text), args.embed, body_grade="body")
             _mark_basis(conn, pid, CHUNK_BASIS_FULLTEXT)
             chunks_written += n
             got_text += 1

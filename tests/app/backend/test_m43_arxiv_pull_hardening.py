@@ -2,7 +2,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
-import sqlite3
 import threading
 import time
 
@@ -54,6 +53,45 @@ def test_concurrent_start(api, monkeypatch):
     assert len(starts) == 1
     assert sum(r["status"] == "started" for r in results) == 1
     assert sum(r["status"] == "running" for r in results) == 11
+
+
+
+def test_new_job_waits_for_previous_job_to_persist(api, monkeypatch):
+    from db import arxiv_pull
+
+    entered = threading.Event()
+    release = threading.Event()
+    workers = []
+    create_thread = threading.Thread
+
+    def record_thread(*args, **kwargs):
+        worker = create_thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    def save():
+        entered.set()
+        return release.wait(3)
+
+    monkeypatch.setattr(api.threading, "Thread", record_thread)
+    monkeypatch.setattr(api, "_persist_state", save)
+    monkeypatch.setattr(arxiv_pull, "run_pull", lambda *a, **kw: {"ok": True, "ingest": {}})
+    try:
+        assert api.start_many([{"name": "first"}])["status"] == "started"
+        assert entered.wait(3)
+        assert api.JOB.status == "done"
+        assert api.start_many([{"name": "second"}])["status"] == "running"
+        assert len(workers) == 1
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(3)
+            assert not worker.is_alive()
+
+    assert api.start_many([{"name": "second"}])["status"] == "started"
+    workers[-1].join(3)
+    assert not workers[-1].is_alive()
+    assert api.JOB.status == "done"
 
 
 def test_start_failure_can_retry(api, monkeypatch):
@@ -119,20 +157,17 @@ def test_exception_summary(api, monkeypatch):
     assert ".py" not in json.dumps(api.JOB.failures)
 
 
-def test_custom_database(api, tmp_path, monkeypatch):
-    from core import paths
-    monkeypatch.setattr(paths, "data_path", lambda *a: tmp_path / "absent.db")
-    db = tmp_path / "custom ?# file.db"
-    with sqlite3.connect(db) as conn:
-        conn.executescript("CREATE TABLE papers(id TEXT, added_at TEXT); CREATE TABLE chunks(paper_id TEXT);")
-        conn.execute("INSERT INTO papers VALUES ('a', ?)", (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),))
-        conn.executemany("INSERT INTO chunks VALUES (?)", [("a",), ("a",)])
-    api.JOB.db_path = str(db)
-    api.JOB.started_at = time.time()
-    assert api.JOB._count_with_fulltext() == 1
-    api.JOB.db_path = str(tmp_path / "missing.db")
-    assert api.JOB._count_with_fulltext() == 0
-    assert not (tmp_path / "missing.db").exists()
+def test_status_does_not_create_an_unavailable_database(api, tmp_path):
+    missing = tmp_path / "custom ?# missing.db"
+    api.JOB.db_path = str(missing)
+    api.JOB.ingested = 1
+    app = FastAPI()
+    api.register_arxiv_pull_routes(app)
+    with TestClient(app) as client:
+        payload = client.get("/api/arxiv/pull/status").json()
+    assert payload["db_path"] == str(missing)
+    assert "with_fulltext" not in payload
+    assert not missing.exists()
 
 
 def test_status_offloads_blocking_work(api, monkeypatch):

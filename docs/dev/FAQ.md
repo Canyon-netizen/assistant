@@ -74,11 +74,11 @@ bash scripts/render_diagrams.sh
 ### 如何本地部署？
 
 ```bash
-# 开发模式
-python -m app.backend.server
+# 源码工作台，先完成安装指南中的依赖构建
+bash scripts/dev/start_nexus.sh
 
-# 生产模式
-python -m app.app
+# 仅启动科研 API
+python -m app.app --backend-only
 ```
 
 ### 如何报告问题？

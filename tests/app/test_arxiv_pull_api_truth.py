@@ -29,11 +29,10 @@
     .venv/bin/python -B -m pytest tests/app/test_arxiv_pull_api_truth.py -q
 """
 import ast
+from contextlib import closing
 import inspect
 import json
 import re
-import sqlite3
-import time
 from pathlib import Path
 
 import pytest
@@ -221,183 +220,113 @@ def test_运行中可请求取消(api):
 # 4. 「入库 N 篇」≠「N 篇有全文」
 # ============================================================
 
-def test_入库后必须区分全文与摘要(api, tmp_path, monkeypatch):
-    """⚠⚠ 本轮最重要的一个发现。
-
-    实测（真打副本库，smoke 订阅 `fulltext_limit=1`）：
-        fetched=20  fulltext.downloaded=1  ingest: papers=20, chunks=75
-    入库 20 篇里 **18 篇只有 1 块 = 仅摘要**，只有 **2 篇** 是真全文。
-    原因：`fulltext_limit` 只限**下载**，而 `ingest_arxiv` 照单全收；
-    没有全文时它用**摘要**建 1 块兜底。
-    这是**既有行为**（不是本模块引入的），但本模块是第一个把它
-    暴露给界面的地方 ⇒ 差异必须由本层报出来。
-    """
-    db = tmp_path / "papers.db"
-    con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at TEXT)")
-    con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
-    now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
-    # 3 篇：2 篇多块（有全文）、1 篇单块（仅摘要）
-    for i, n in enumerate(("a", "b", "c")):
-        con.execute("INSERT INTO papers VALUES (?,?)", (n, now))
-        for s in range(2 if i < 2 else 1):
-            con.execute("INSERT INTO chunks VALUES (?,?,?)", (n, s, "x" * 100))
-    con.commit()
-    con.close()
-
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
-
-    api.JOB.ingested = 3
-    api.JOB.started_at = time.time()
-    p = api.JOB.payload()
-    assert p["with_fulltext"] == 2, f"全文篇数算错：{p.get('with_fulltext')}"
-    assert p["abstract_only"] == 1, f"摘要篇数算错：{p.get('abstract_only')}"
-    assert "只有 2 篇拿到全文" in p["notice"]
-
-
-def test_负控_全是全文时不该说有摘要(api, tmp_path, monkeypatch):
-    db = tmp_path / "p2.db"
-    con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at TEXT)")
-    con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
-    now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
-    con.execute("INSERT INTO papers VALUES ('a', ?)", (now,))
-    for s in range(5):
-        con.execute("INSERT INTO chunks VALUES ('a',?,?)", (s, "x"))
-    con.commit()
-    con.close()
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
-    api.JOB.ingested = 1
-    api.JOB.started_at = time.time()
-    p = api.JOB.payload()
-    assert p["with_fulltext"] == 1
-    assert p["abstract_only"] == 0
-    assert "仅含摘要" not in p.get("notice", "")
-
-
 def test_没入库时不谎报全文篇数(api):
-    """ingested=0 时不该出现 with_fulltext / notice。"""
-    p = api.JOB.payload()
-    assert "with_fulltext" not in p
-    assert "notice" not in p
+    status = api.JOB.payload()
+    assert "with_fulltext" not in status
+    assert "notice" not in status
 
 
-def test_未做embedding时语义就绪必须说false(api, tmp_path, monkeypatch):
-    """`db.arxiv_source._replace_chunks` 是 `except Exception: vecs = None`
-    **静默**降级的（只有 stdout 一行）⇒ 这一层必须由本层说出来。"""
-    db = tmp_path / "p3.db"
-    con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at TEXT)")
-    con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
-    now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
-    con.execute("INSERT INTO papers VALUES ('a', ?)", (now,))
-    for s in range(3):
-        con.execute("INSERT INTO chunks VALUES ('a',?,?)", (s, "x"))
-    con.commit()
-    con.close()
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
+def test_missing_receipt_does_not_claim_every_paper_is_abstract_only(api):
+    api.JOB.reset("receipt unavailable")
     api.JOB.ingested = 1
-    api.JOB.started_at = time.time()
-    p = api.JOB.payload()
-    assert p["semantic_ready"] is False
-    assert "bge-m3" in p["notice"]
-
-
-# ============================================================
-# 5. 两个时区/类型坑
-# ============================================================
-
-def test_时间窗口用utc_不用本地时区(api, tmp_path, monkeypatch):
-    """⚠⚠ 两个坑叠在一起，每一个都让全文篇数**静默变 0**：
-
-    实测 `papers.added_at` = TEXT `'2026-10-06 05:52:54'`（`typeof` = 'text'），
-    而本机当时本地时间是 13:52 —— **差 8 小时，说明存的是 UTC**。
-      ① 当成 unix 秒比 → 恒不匹配
-      ② 用 `time.strftime`（本地时区）比 → 窗口偏 8 小时，恒不匹配
-
-    两者都**不报错**，只是把「2 篇有全文」说成「0 篇」，
-    而界面照样显示「已入库 20 篇」。
-    """
-    db = tmp_path / "p4.db"
-    con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at TEXT)")
-    con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
-    # 故意写一个「本地时区之外」的 UTC 时刻
-    con.execute("INSERT INTO papers VALUES ('a', '2026-01-01 03:00:00')")
-    for s in range(3):
-        con.execute("INSERT INTO chunks VALUES ('a',?,?)", (s, "x"))
-    con.commit()
-    con.close()
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
-    # 任务在 2026-01-01 11:00 本地开始 = 03:00 UTC
-    api.JOB.started_at = time.mktime(time.strptime("2026-01-01 11:00:00",
-                                                   "%Y-%m-%d %H:%M:%S"))
-    assert api.JOB._count_with_fulltext() == 1, \
-        "UTC/本地时区搞混了：这个数会静默变 0"
-
-
-def test_added_at若被写成unix整数就会静默漏掉(api, tmp_path, monkeypatch):
-    """负控：证明上一条真的在防「把 `added_at` 当 unix 秒」这个错。
-
-    SQLite 的 `>=` 对 TEXT 列走**字符串比较**：`'2026-01-01 03:00:00' >= '1767…'`
-    成立（`'2' > '1'`），所以「当 unix 比」在这种数据下**碰巧能用**。
-    真正会翻车的是反过来：若哪天有人把 `added_at` 改成存整数时间戳
-    （看起来更「规范」），按字符串 cutoff 去比就永远不匹配 ⇒
-    全文篇数静默变 0，而界面照样显示「已入库 N 篇」。
-    """
-    db = tmp_path / "p5.db"
-    con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at INTEGER)")
-    con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
-    con.execute("INSERT INTO papers VALUES ('a', ?)", (int(time.time()),))
-    for s in range(3):
-        con.execute("INSERT INTO chunks VALUES ('a',?,?)", (s, "x"))
-    con.commit()
-    con.close()
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
-    api.JOB.started_at = time.time()
-    # 当前实现按 UTC 字符串比 → 与整数列不匹配 → 0。
-    # 断言的是「这个口径对整数列会漏」，从而把「列类型」这条依赖钉住。
-    assert api.JOB._count_with_fulltext() == 0, \
-        "added_at 变成整数列后，这个数不该还返回非 0（否则说明口径已换）"
-
-
-def test_全库口径不能被当成本轮口径(api, tmp_path, monkeypatch):
-    """⚠ 库里本来就有 788 篇多块的；把它们算进来会得出
-    「with_fulltext=788 > ingested=20」这种荒谬结果。"""
-    db = tmp_path / "p6.db"
-    con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE papers (id TEXT PRIMARY KEY, added_at TEXT)")
-    con.execute("CREATE TABLE chunks (paper_id TEXT, seq INT, text TEXT)")
-    old = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 86400 * 30))
-    new = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
-    for i in range(5):                      # 5 篇旧的（30 天前）
-        con.execute("INSERT INTO papers VALUES (?,?)", (f"old{i}", old))
-        for s in range(3):
-            con.execute("INSERT INTO chunks VALUES (?,?,?)", (f"old{i}", s, "x"))
-    con.execute("INSERT INTO papers VALUES ('new1', ?)", (new,))   # 1 篇本轮
-    for s in range(3):
-        con.execute("INSERT INTO chunks VALUES ('new1',?,?)", (s, "x"))
-    con.commit()
-    con.close()
-    from core import paths as paths_mod
-    monkeypatch.setattr(paths_mod, "data_path", lambda *a, **k: db)
-    api.JOB.started_at = time.time()
-    assert api.JOB._count_with_fulltext() == 1, "把 30 天前的 5 篇也算进本轮了"
+    status = api.JOB.payload()
+    assert "with_fulltext" not in status
+    assert "abstract_only" not in status
+    assert "拆分未能确认" in status["notice"]
 
 
 # ============================================================
 # 6. 库路径不许硬编码
 # ============================================================
 
-def test_库路径走data_path不硬编码(api, monkeypatch):
-    """⚠ 写死 `memory_store/papers.db` 的话，打包版会写到 .app 里去
-    （`data_root()` 在 frozen 时是 `~/Library/Application Support/`）。"""
-    src = inspect.getsource(api)
-    assert 'data_path("papers.db")' in src
-    assert "memory_store/papers.db" not in src
+def test_库路径与工作台读取的是同一个库(api, tmp_path, monkeypatch):
+    from app.backend.library import db_path
+
+    path = tmp_path / "configured.sqlite3"
+    monkeypatch.setenv("PAPERS_DB", str(path))
+    assert Path(api._papers_db()) == db_path() == path
+
+
+def _arxiv_paper(arxiv_id, abstract="An abstract."):
+    return {"arxiv_id": arxiv_id, "title": "A study " + arxiv_id, "abstract": abstract,
+            "authors": ["A. Author"], "published": "2026-05-01"}
+
+
+def _run_import(api, tmp_path, monkeypatch, batches, *, path=None):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from db import arxiv_source
+    from skills.research import arxiv_daily
+
+    path = path or tmp_path / "papers.db"
+    monkeypatch.setattr(api, "_papers_db", lambda: str(path))
+    monkeypatch.setattr(api, "state_path", lambda: tmp_path / "state.json")
+    monkeypatch.setattr(api, "_auto_tag_after_ingest", lambda *args: {"state": "skipped"})
+    monkeypatch.setattr(arxiv_daily, "fetch_new_detailed", lambda sub, *a, **kw: (batches[sub["name"]][0], []))
+    fulltexts = iter(batch[1] for batch in batches.values())
+    monkeypatch.setattr(arxiv_source, "fetch_fulltexts", lambda *a, **kw: (next(fulltexts), {}))
+
+    api.JOB.reset("test")
+    api._run([{"name": name} for name in batches], fulltext_limit=None, embed=False, db_path=str(path))
+
+    app = FastAPI()
+    api.register_arxiv_pull_routes(app)
+    with TestClient(app) as client:
+        payload = client.get("/api/arxiv/pull/status").json()
+        api.JOB.__init__()
+        recovered = client.get("/api/arxiv/pull/status").json()
+    return payload, recovered["last_run"]
+
+
+def test_import_counts_indexed_content_for_only_this_job(api, tmp_path, monkeypatch):
+    from db import connect
+    from db.arxiv_source import ingest_arxiv
+
+    path = tmp_path / "papers ?# receipts.db"
+    other = "2605.10401v1"
+    short = "2605.10402v1"
+    abstract = "2605.10403v1"
+    meta = "2605.10404v1"
+    with closing(connect(str(path))) as conn:
+        ingest_arxiv(conn, [_arxiv_paper(other)],
+                     fulltexts={other: "Introduction\n\n" + "Other full text sentence. " * 500})
+        count = conn.execute("SELECT COUNT(*) FROM chunks WHERE paper_id = ?", (other,)).fetchone()[0]
+        assert count > 1
+
+    status, last_run = _run_import(api, tmp_path, monkeypatch, {
+        "new": ([_arxiv_paper(short), _arxiv_paper(abstract, "A long abstract. " * 500), _arxiv_paper(meta, "")],
+                {short: "A short complete body."}),
+    }, path=path)
+    with closing(connect(str(path))) as conn:
+        per_paper = dict(conn.execute("SELECT paper_id, COUNT(*) FROM chunks GROUP BY paper_id"))
+    assert per_paper[short] == 1
+    assert per_paper[abstract] > 1
+    assert status["status"] == "done"
+    assert status["semantic_ready"] is False
+    assert "仅有元数据" in status["notice"]
+    for result in (status, last_run):
+        assert result["ingested"] == 3
+        assert result["with_fulltext"] == 1
+        assert result["abstract_only"] == 1
+        assert result["metadata_only"] == 1
+
+
+def test_later_subscription_can_upgrade_new_paper_without_counting_old_update(api, tmp_path, monkeypatch):
+    from db import connect
+    from db.arxiv_source import ingest_arxiv
+
+    path = tmp_path / "papers.db"
+    added, existing = "2605.10501v1", "2605.10502v1"
+    with closing(connect(str(path))) as conn:
+        ingest_arxiv(conn, [_arxiv_paper(existing)])
+    status, last_run = _run_import(api, tmp_path, monkeypatch, {
+        "first": ([_arxiv_paper(added)], {}),
+        "second": ([_arxiv_paper(added), _arxiv_paper(existing)],
+                   {added: "New body.", existing: "Body for an existing paper."}),
+    }, path=path)
+    assert status["status"] == "done"
+    for result in (status, last_run):
+        assert result["ingested"] == 1
+        assert result["with_fulltext"] == 1
+        assert result["abstract_only"] == 0
+    assert "仅含摘要" not in status.get("notice", "")

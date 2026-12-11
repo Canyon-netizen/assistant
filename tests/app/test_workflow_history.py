@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -94,7 +95,8 @@ def test_async_immediate_handle_and_final_artifact(setup, monkeypatch):
         assert accepted["status"] == "accepted" and accepted["history_status"]["state"] == "ok"
         assert entered.wait(2)
         live = client.get(accepted["poll"]).json()
-        assert live["status"] in ("pending", "running")  # 第一慢步骤前也不能报 unknown。
+        assert live["status"] == "running"
+        assert live["current_step"] == "draft"
         assert history.RunHistory().get("slow")["status"] == "running"
         duplicate = client.post("/api/workflows/probe/run", json={"async": True, "run_id": "slow"})
         assert duplicate.status_code == 409 and llm.calls == 1
@@ -157,24 +159,106 @@ def test_invalid_template_records_failure(setup):
     path.write_text("steps: [", encoding="utf-8")
     response = client.post("/api/workflows/probe/run", json={"async": True, "run_id": "bad-yaml"}).json()
     assert response["status"] == "accepted"
-    assert finish(client, "bad-yaml")["status"] == "failed"
+    live = finish(client, "bad-yaml")
+    assert live["status"] == "failed"
+    assert live["error"] == "工作流模板无法读取。请检查 YAML 格式。"
     c7._RUN_PROGRESS.clear()
-    assert "ParserError" in client.get(response["poll"]).json()["error"]
+    assert client.get(response["poll"]).json()["error"] == live["error"]
 
 
-def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch):
+def test_async_status_does_not_publish_internal_execution_error(setup, monkeypatch):
     client, _, _ = setup
+    private = "synthetic-private-model-path/credential"
+
+    def broken_execution(*args, **kwargs):
+        raise RuntimeError(private)
+
+    monkeypatch.setattr(c7, "_run_with_workflow_llm", broken_execution)
+    result = client.post("/api/workflows/probe/run", json={"async": True, "run_id": "unsafe"}).json()
+    assert result["status"] == "accepted"
+    live = finish(client, "unsafe")
+    assert live["status"] == "failed"
+    assert private not in live["error"]
+    c7._RUN_PROGRESS.clear()
+    assert client.get(result["poll"]).json()["error"] == live["error"]
+
+
+@pytest.mark.parametrize(("stored_error", "public_error"), [
+    ("legacy-private-model-path/credential", "请求处理失败，请稍后重试"),
+    ("模型输出被截断，本次方案或反馈不完整；未当作成功",
+     "模型输出被截断，本次方案或反馈不完整；未当作成功"),
+])
+def test_older_run_error_only_exposes_known_messages(setup, stored_error, public_error):
+    client, path, _ = setup
+    store = history.RunHistory()
+    record = store.start("probe", str(path), "legacy-error")
+    record.update(error=stored_error)
+    assert store.get("legacy-error")["error"] == stored_error
+
+    display = client.get("/api/workflows/runs/legacy-error").json()
+    listing = client.get("/api/workflows/runs").json()["runs"][0]
+    assert display["status"] == listing["status"] == "failed"
+    assert display["error"] == listing["error"] == public_error
+
+
+@pytest.mark.parametrize("failure", ["readonly", "readonly_without_code", "unexpected_os_error"])
+def test_storage_failure_keeps_actual_execution_and_visible_warning(setup, monkeypatch, failure):
+    client, _, _ = setup
+    message = (
+        "运行历史暂不可用。请检查应用数据目录与本地存储状态。"
+        if failure == "unexpected_os_error"
+        else "运行历史存储为只读。请检查应用数据目录和数据库的写入权限。"
+    )
+
     def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError("磁盘只读")
+        if failure == "unexpected_os_error":
+            raise OSError("fixture-private-storage-diagnostic")
+        try:
+            with closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA query_only = ON")
+                conn.execute("CREATE TABLE history_probe (id INTEGER)")
+        except sqlite3.OperationalError as exc:
+            if failure == "readonly_without_code":
+                # Python 3.10 SQLite exceptions have only their standard args.
+                raise sqlite3.OperationalError(*exc.args) from exc
+            raise
+
     monkeypatch.setattr(history.RunHistory, "start", unavailable)
     result = client.post("/api/workflows/probe/run", json={}).json()["result"]
     assert result["status"] == "ok" and Path(result["steps"][0]["output_path"]).is_file()
-    assert result["history_status"]["state"] == "unavailable" and "磁盘只读" in result["history_status"]["reason"]
+    assert result["history_status"] == {"state": "unavailable", "reason": message}
+
     monkeypatch.setattr(history.RunHistory, "list", unavailable)
-    assert client.get("/api/workflows/runs").status_code == 503
+    response = client.get("/api/workflows/runs")
+    assert response.status_code == 503
+    assert response.json()["detail"] == message
+
     c7._RUN_PROGRESS.clear()
     monkeypatch.setattr(history.RunHistory, "get", unavailable)
-    assert client.get("/api/workflows/runs/none").json()["status"] == "unavailable"
+    status = client.get("/api/workflows/runs/none").json()
+    assert status["status"] == "unavailable"
+    assert status["reason"] == message
+
+
+def test_duplicate_run_does_not_depend_on_python_311_sqlite_attributes(setup, monkeypatch):
+    _, path, _ = setup
+    store = history.RunHistory()
+    original_connect = store._connection
+
+    @contextmanager
+    def connection_without_error_codes():
+        try:
+            with original_connect() as conn:
+                yield conn
+        except sqlite3.IntegrityError as exc:
+            raise sqlite3.IntegrityError(*exc.args) from exc
+
+    monkeypatch.setattr(store, "_connection", connection_without_error_codes)
+    store.start("original", str(path), "stable-id")
+    with pytest.raises(history.RunConflict):
+        store.start("duplicate", str(path), "stable-id")
+    assert store.get("stable-id")["name"] == "original"
+    assert store.list()["total"] == 1
 
 
 def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch):
@@ -184,12 +268,16 @@ def test_update_failure_is_visible_even_when_start_succeeded(setup, monkeypatch)
         raise OSError("模拟写入失败")
     monkeypatch.setattr(record.store, "_connection", unavailable)
     run = run_workflow(str(path), llm=Echo(), recorder=record)
-    assert run.status == "ok" and run.history_status["state"] == "unavailable"
+    assert run.status == "ok"
+    assert run.history_status == {
+        "state": "unavailable",
+        "reason": "运行历史暂不可用。请检查应用数据目录与本地存储状态。",
+    }
     assert Path(run.steps[0].output_path).is_file()
 
 
 def test_restart_marks_only_old_unfinished_without_reexecution(setup, monkeypatch):
-    _, path, _ = setup
+    client, path, _ = setup
     completed = run_workflow(str(path), llm=Echo())
     store = history.RunHistory()
     old = store.start("probe", str(path), "old")
@@ -205,6 +293,14 @@ def test_restart_marks_only_old_unfinished_without_reexecution(setup, monkeypatc
     assert recovered["steps"][0]["status"] == "ok" and recovered["steps"][1]["status"] == "skipped"
     assert Path(recovered["steps"][0]["output_path"]).is_file()
     assert store.get(completed.run_id)["status"] == "ok" and store.get(current.id)["status"] == "pending"
+
+    detail = client.get("/api/workflows/runs/old").json()
+    listing = client.get("/api/workflows/runs", params={"status": "interrupted"}).json()["runs"]
+    assert len(listing) == 1 and listing[0]["run_id"] == "old"
+    assert detail["error"] == listing[0]["error"] == (
+        "上次应用退出时运行未结束；本次没有自动重跑，已保存的步骤产物仍可查看"
+    )
+    assert detail["steps"] == listing[0]["steps"] == recovered["steps"]
     assert store.recover_interrupted() == 0
 
 

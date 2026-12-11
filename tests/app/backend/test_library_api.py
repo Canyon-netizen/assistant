@@ -895,12 +895,14 @@ def test_old_schema_missing_columns(tmp_path, make_client):
     p = d["papers"][0]
     assert p["id"] == "p1" and p["score"] is None and p["categories"] == []
     assert p["source"] == "" and p["has_fulltext"] is False
+    assert p["body_grade"] is None
     assert d["facets"]["year"] == {"2019": 1} and d["facets"]["source"] == {}
     s = c.get("/api/papers/stats")
     assert s.status_code == 200 and s.json()["papers"] == 1
     assert s.json()["sources"] == {}
     g = c.get("/api/papers/p1")
     assert g.status_code == 200 and g.json()["chunk_count"] == 0
+    assert g.json()["body_grade"] is None
     f = c.get("/api/papers/p1/fulltext")
     assert f.status_code == 404
 

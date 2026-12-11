@@ -364,3 +364,14 @@ def test_当前库这条规则全仓只有一份(tmp_path: Path, monkeypatch) ->
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_body_split_rejects_unavailable_or_inconsistent_current_counts():
+    download = {"attempted": 4, "downloaded": 4, "cached": 0, "failed": 0}
+    assert pull_state.body_split({"last_new": 1, "last_fulltext": download}) is None
+    assert pull_state.body_split({
+        "last_new": 4, "last_fulltext": download, "last_body_split": None,
+    }) is None
+    assert pull_state.body_split({
+        "last_new": 2, "last_body_split": {"with_fulltext": 3, "abstract_only": 0},
+    }) is None

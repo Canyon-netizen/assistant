@@ -68,6 +68,7 @@ class _PullState:
         self.subscription = ""
         self.done = 0             # 尝试数
         self.ingested = 0         # 真正入库数
+        self._ingested_content: Dict[str, str] = {}
         self.errors = 0
         self.failures: List[Dict[str, str]] = []
         self.current = ""
@@ -80,12 +81,15 @@ class _PullState:
         #   ⇒ `_persist_state` 靠它判断「能不能往共享状态文件写」。
         self.db_path: str = ""
         self._cancel = False
+        self._worker_active = False
 
     def reset(self, subscription: str) -> None:
         with self.lock:
             self.status = "running"
             self.subscription = subscription
             self.done = self.ingested = self.errors = 0
+            self._ingested_content.clear()
+            self.db_path = ""
             self.failures = []
             self.current = ""
             self.report = {}
@@ -113,6 +117,7 @@ class _PullState:
     def payload(self) -> Dict[str, Any]:
         with self.lock:
             ingested = self.ingested
+            split = pull_state.summarize_ingest_content(self._ingested_content, ingested)
             out = {
                 "status": self.status,
                 "subscription": self.subscription,
@@ -134,27 +139,18 @@ class _PullState:
                 out["embedding"] = dict(self.report.get("embedding") or {})
             if self.report.get("post_ingest"):
                 out["autotag"] = dict(self.report.get("post_ingest") or {})
-        # ⚠⚠ **「入库 N 篇」不等于「拿到 N 篇全文」** —— 这一层不说，
-        #   界面上「已入库 20 篇」会被读成 20 篇都能全文检索。
-        #   实测（2026-10-06 真打副本库，smoke 订阅 fulltext_limit=1）：
-        #       fetched=20  downloaded=1  ingest: papers=20, chunks=75
-        #       入库 20 篇里 **18 篇只有 1 块 = 仅摘要**（1432 字符），
-        #       只有 2 篇是真全文（多块）。
-        #   原因：`fulltext_limit` 只限**下载**（`fetch_fulltexts(limit=…)`），
-        #   而 `ingest_arxiv` 照单全收；没有全文时它用**摘要**建 1 块兜底。
-        #   这是既有行为（不是本模块引入的），但本模块是第一个把它
-        #   暴露给界面的地方 ⇒ 差异必须由本模块报出来。
         if ingested:
             out["searchable_by"] = ["fts"]
-            fulltext_only = self._count_with_fulltext()
-            out["with_fulltext"] = fulltext_only
-            out["abstract_only"] = max(0, ingested - fulltext_only)
-            if out["abstract_only"]:
-                out["notice"] = (
-                    "入库 %d 篇，其中**只有 %d 篇拿到全文**，另 %d 篇目前"
-                    "仅含摘要（可被摘要检索命中，问细节会检索不到）。"
-                    "全文按 arXiv 限速 3 秒/篇下载，可再拉一次提高全文覆盖。"
-                    % (ingested, fulltext_only, out["abstract_only"]))
+            if split is None:
+                out["notice"] = "本轮入库正文与摘要的拆分未能确认。"
+            else:
+                out.update(split)
+                if split["abstract_only"] or split.get("metadata_only"):
+                    out["notice"] = (
+                        "入库 %d 篇，其中 %d 篇有全文、%d 篇仅含摘要。"
+                        % (ingested, split["with_fulltext"], split["abstract_only"]))
+                    if split.get("metadata_only"):
+                        out["notice"] += "另有 %d 篇仅有元数据。" % split["metadata_only"]
             if not out["report"].get("embed_done"):
                 out["semantic_ready"] = False
                 detail = ""
@@ -185,52 +181,6 @@ class _PullState:
                                  % (tag.get("reason") or "原因未给出")).strip()
         return out
 
-    def _count_with_fulltext(self) -> int:
-        """本轮入库的论文里，有多少是**多块**的（= 真全文，不是摘要兜底）。
-
-        判据：一篇论文的正文全文会被 `chunk_by_section` 切成多块；
-        只有摘要时恰好 1 块。⇒ 块数 > 1 即「有全文」。
-
-        ⚠ 只数**本轮**（`started_at` 之后入库）的，不数全库 ——
-          库里本来就有 788 篇多块的，把它们算进来会得出
-          「with_fulltext=788 > ingested=20」这种荒谬结果。
-        全库口径是另一个量，两者不能混。
-        """
-        if not self.started_at:
-            return 0
-        try:
-            from core.paths import data_path
-            import sqlite3
-            p = Path(self.db_path) if self.db_path else Path(data_path("papers.db"))
-            if not p.is_file():
-                return 0
-            con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
-            try:
-                con.execute("PRAGMA query_only=ON")
-                # ⚠⚠ 两个时区坑叠在一起，每一个都会让这个数**静默变 0**：
-                #   ① `added_at` 存的是 **TEXT `YYYY-MM-DD HH:MM:SS`**（实测
-                #      `typeof(added_at)` = 'text'），不是 unix 秒。
-                #      按 unix 秒去比 → 永远不匹配，且不报错。
-                #   ② 那是 **UTC**（实测本轮入库 05:52:54，而本地是 13:52，
-                #      正好差 8 小时）。用 `time.strftime`（本地时区）去比
-                #      → 窗口整体偏 8 小时，同样永远不匹配。
-                #   ⇒ 两个都错的话，「本轮 2 篇有全文」会被说成「0 篇有全文」，
-                #      而界面照样显示「已入库 20 篇」。
-                cutoff = time.strftime("%Y-%m-%d %H:%M:%S",
-                                       time.gmtime(self.started_at - 10))
-                row = con.execute(
-                    "SELECT COUNT(*) FROM ("
-                    "  SELECT p.id FROM papers p JOIN chunks c ON c.paper_id = p.id"
-                    "  WHERE p.added_at >= ?"
-                    "  GROUP BY p.id HAVING COUNT(*) > 1"
-                    ")", (cutoff,)).fetchone()
-                return int(row[0]) if row else 0
-            finally:
-                con.close()
-        except Exception:                       # noqa: BLE001
-            # 查不到就说查不到，不猜一个数出来当「全文篇数」
-            return 0
-
 
 JOB = _PullState()
 
@@ -238,9 +188,8 @@ JOB = _PullState()
 # ── 数据库位置（跟论文库面板同一条路径，不要硬编码）──────────
 
 def _papers_db() -> str:
-    """论文库文件。与 `core.paths.data_path("papers.db")` 同一处解析。"""
-    from core.paths import data_path
-    return str(data_path("papers.db"))
+    """与论文库、任务调度和体检使用同一默认路径。"""
+    return pull_state.current_db_path()
 
 
 def _library_paper_count() -> Optional[int]:
@@ -439,14 +388,12 @@ def _last_run_view(st: Dict[str, Any], db_path: str = "",
         "finished_at": float(st.get("last_run") or 0),
         "last_ok_at": str(st.get("last_ok_at") or ""),
     }
-    # ⚖⚠ 全文/摘要的拆分有**两个来源**（`core/pull_state.body_split`）：
-    #   ① 面板自己那轮写 `last_body_split`（最准）
-    #   ② 夜间任务写 `last_fulltext`（attempted/downloaded/cached/failed）
-    # ⇒ 原来只认 ① ⇒ **面板回落读夜间任务的状态时说不出「全文几篇」**
-    # ⇒ 而「有全文 / 只有摘要」正是界面四件事第 ① 件要的那一档。
     split = pull_state.body_split(st)
     if split is not None:
         out["with_fulltext"], out["abstract_only"] = split
+        metadata = (st.get("last_body_split") or {}).get("metadata_only")
+        if metadata:
+            out["metadata_only"] = metadata
     return out
 
 
@@ -493,12 +440,11 @@ def _persist_state() -> bool:
     if ok:
         record["last_ok"] = time.time()
         record["last_ok_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    # ⚠ 全文/摘要的拆分：面板这一轮自己数得出的那两个数。
-    if "with_fulltext" in payload:
-        record["last_body_split"] = {
-            "with_fulltext": int(payload.get("with_fulltext") or 0),
-            "abstract_only": int(payload.get("abstract_only") or 0),
-        }
+    # 每次都换成本轮记录。缺少回执时也要覆盖前次的正文拆分。
+    record["last_body_split"] = (
+        {key: payload[key] for key in ("with_fulltext", "abstract_only", "metadata_only") if key in payload}
+        if "with_fulltext" in payload else None
+    )
     return save_state(record)
 
 
@@ -619,7 +565,8 @@ def _run(subscriptions: Any, *, fulltext_limit: Optional[int],
         # ⚠ 这一轮跑在**哪个库**上（`_persist_state` 靠它判断
         #   「能不能往共享状态文件写」—— 状态必须绑定到具体那个库，
         #   2026-10-07 踩死过：副本库跑一次把真库标成「20 分钟前成功过」）。
-        JOB.db_path = str(db_path or "")
+        db_path = db_path or _papers_db()
+        JOB.db_path = str(db_path)
     try:
         from db import connect
         from db.arxiv_pull import run_pull
@@ -661,8 +608,8 @@ def _run(subscriptions: Any, *, fulltext_limit: Optional[int],
             # 本批实际带向量的块数：请求了向量不等于真算成了 ——
             # index_pdf/_replace_chunks 遇到后端错误会静默降级，
             # 这一层必须把「请求了但 0 条」说成 degraded，不能算 ok。
-            ids = [str(x) for x in ((report.get("ingest") or {}).get("ids")
-                                    or []) if str(x or "")]
+            ingest = report.get("ingest") or {}
+            ids = [str(x) for x in (ingest.get("ids") or []) if str(x or "")]
             vectors = _count_embeddings(conn, ids)
             state = embed_state
             if embed_flag and ids and vectors == 0:
@@ -676,7 +623,8 @@ def _run(subscriptions: Any, *, fulltext_limit: Optional[int],
                 #   否则跑完第 2 个会把第 1 个的入库数盖掉。
                 ft = report.get("fulltext") or {}
                 JOB.done += int(ft.get("attempted") or 0)
-                JOB.ingested += int((report.get("ingest") or {}).get("papers") or 0)
+                JOB.ingested += int(ingest.get("papers") or 0)
+                pull_state.record_ingest_content(JOB._ingested_content, ingest)
                 for msg in (report.get("errors") or []):
                     JOB.errors += 1
                     JOB.failures.append({"arxiv_id": "-", "error": str(msg)})
@@ -713,12 +661,16 @@ def _run(subscriptions: Any, *, fulltext_limit: Optional[int],
         #   ⇒ 失败与取消不留痕 ⇒ 重启后界面回到「还没有拉取过」，
         #   而事实是「上次拉取失败了」。那正是本轮要治的谎话。
         # ⚠ 落盘失败**不影响**本次拉取的结果（`save_state` 自己吞异常）。
-        _persist_state()
-        if conn is not None:
-            try:
-                conn.close()
-            except (sqlite3.Error, OSError):
-                pass
+        try:
+            _persist_state()
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except (sqlite3.Error, OSError):
+                    pass
+            with JOB.lock:
+                JOB._worker_active = False
 
 
 def _seen_history_excluding(targets: Any) -> Optional[List[str]]:
@@ -913,12 +865,14 @@ def start_many(subscriptions: Any, *, fulltext_limit: Optional[int] = None,
                 "started": [], "skipped": []}
     names = [str(s.get("name") or "?") for s in subs]
     with JOB.lock:
-        if JOB.status == "running":
+        if JOB.status == "running" or JOB._worker_active:
             return {"status": "running",
                     "reason": "已有一个拉取任务在跑（等它结束或先取消）",
                     "started": [], "skipped": names}
         # 可重入锁让检查、重置与线程启动成为同一个临界区。
         JOB.reset(" → ".join(names))
+        # 终态可能已经可读，但下一批只能在上一批落盘后重置 JOB。
+        JOB._worker_active = True
         try:
             threading.Thread(target=_run, kwargs={
                 "subscriptions": subs,
@@ -928,6 +882,7 @@ def start_many(subscriptions: Any, *, fulltext_limit: Optional[int] = None,
                 "seen": seen,
             }, daemon=True).start()
         except Exception as exc:
+            JOB._worker_active = False
             JOB.status = "error"
             JOB.error = f"{type(exc).__name__}: {exc}"
             JOB.finished_at = time.time()

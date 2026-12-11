@@ -180,6 +180,10 @@ def test_库里没有added_at列时如实报错(tmp_path, monkeypatch):
     assert "入库" in str(res.get("error") or ""), \
         "报错要说清缺的是入库时间：%r" % (res.get("error"),)
 
+    export = library.export_papers_bibtex(added="2026-10-20")
+    assert export.status_code == 400
+    assert "入库日期" in _plain(export)["error"]
+
 
 # ── ② facets：这一维要有可点的计数，且**不受自己筛选影响** ────────────
 
@@ -343,3 +347,119 @@ def test_导出对非法取值也明确拒绝(dated_db):
     exp = _plain(library.export_papers_bibtex(added="2026-13-40", cap=10))
     assert exp.get("status") == "error", \
         "导出对非法日期必须明确拒绝，实为 %r" % (exp,)
+
+
+def _day_from_iso_timestamp(value):
+    try:
+        stamp = dt.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=dt.timezone.utc)
+    return stamp.astimezone().date().isoformat()
+
+
+@pytest.fixture
+def repeated_date_db(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from db import connect
+    from db.fts_shape import fts_insert_chunk
+
+    path = tmp_path / "repeated-dates.db"
+    timestamps = (
+        "2026-11-01 08:30:00",
+        "2026-11-01T10:30:00+02:00",
+        "2026-11-01 09:30:00",
+        "2026-11-02 20:30:00",
+        None,
+        "not-a-time",
+    )
+    expected = {}
+    ids_by_day = {}
+    with closing(connect(str(path))) as conn:
+        for bucket, stamp in enumerate(timestamps):
+            day = _day_from_iso_timestamp(stamp)
+            for sequence in range(28):
+                paper_id = f"batch-{bucket}-{sequence:02}"
+                conn.execute("INSERT INTO papers(id,title,added_at) VALUES (?, ?, ?)",
+                             (paper_id, paper_id, stamp))
+                if day:
+                    expected[day] = expected.get(day, 0) + 1
+                    ids_by_day.setdefault(day, set()).add(paper_id)
+                for seq in range(2):
+                    content = "calibration trial"
+                    chunk_id = conn.execute(
+                        "INSERT INTO chunks(paper_id,seq,section,text) VALUES (?, ?, 'Results', ?)",
+                        (paper_id, seq, content),
+                    ).lastrowid
+                    fts_insert_chunk(conn, chunk_id, content, paper_id)
+        conn.commit()
+    monkeypatch.setattr(library, "db_path", lambda: path)
+    return timestamps, expected, ids_by_day
+
+
+def test_search_date_facets_merge_equal_local_days_and_count_papers_once(repeated_date_db):
+    _, expected, ids_by_day = repeated_date_db
+    for day, paper_ids in ids_by_day.items():
+        result = _plain(library.list_papers(q="calibration", added=day, limit=100))
+        assert result["total"] == expected[day]
+        assert {paper["id"] for paper in result["papers"]} == paper_ids
+        assert result["facets"]["added"] == expected
+
+
+@pytest.fixture
+def date_calls(monkeypatch):
+    original = library._connect
+    converted = []
+
+    def track(value, modifier):
+        assert modifier == "localtime"
+        converted.append(value)
+        return _day_from_iso_timestamp(value)
+
+    def connect_with_date_counter(path):
+        conn = original(path)
+        conn.create_function("date", 2, track)
+        return conn
+
+    monkeypatch.setattr(library, "_connect", connect_with_date_counter)
+    return converted
+
+
+@pytest.mark.parametrize("select_day", [False, True])
+def test_date_conversion_cost_depends_on_distinct_timestamps(repeated_date_db, date_calls, select_day):
+    timestamps, expected, _ = repeated_date_db
+    day = sorted(expected)[0]
+    result = _plain(library.list_papers(added=day if select_day else None))
+    assert result["facets"]["added"] == expected
+    assert result["total"] == (expected[day] if select_day else 28 * len(timestamps))
+    assert 0 < len(date_calls) <= 2 * len(timestamps), date_calls[:20]
+
+
+def test_metadata_search_converts_candidate_timestamps_only(repeated_date_db, date_calls):
+    timestamps, _, _ = repeated_date_db
+    day = _day_from_iso_timestamp(timestamps[0])
+    result = _plain(library.list_papers(q="batch-0-00", scope="metadata", added=day))
+    assert [paper["id"] for paper in result["papers"]] == ["batch-0-00"]
+    assert result["facets"]["added"] == {day: 1}
+    assert date_calls == [timestamps[0]]
+
+
+def test_date_facet_counts_legacy_duplicate_paper_once_per_day(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    path = tmp_path / "legacy-papers.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE papers(id TEXT, title TEXT, added_at TEXT)")
+        conn.executemany("INSERT INTO papers VALUES (?, ?, ?)", [
+            ("duplicate", "A paper", "2026-11-01 08:30:00"),
+            ("duplicate", "A paper", "2026-11-01T10:30:00+02:00"),
+            ("other", "Another paper", "2026-11-01 08:30:00"),
+        ])
+        conn.commit()
+    monkeypatch.setattr(library, "db_path", lambda: path)
+    day = _day_from_iso_timestamp("2026-11-01 08:30:00")
+    expected = {day: 2}
+    assert _plain(library.list_papers())["facets"]["added"] == expected
+    assert _plain(library.list_papers(added=day))["facets"]["added"] == expected

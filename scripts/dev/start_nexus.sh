@@ -27,7 +27,7 @@ cd "${HARNESS_DIR}"
 if [ -f "${PNPM_MJS_DEFAULT}" ]; then
   if [ "$#" -gt 0 ]; then
     exec env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
-      node "${PNPM_MJS_DEFAULT}" run start:web -- "$@"
+      node "${PNPM_MJS_DEFAULT}" run start:web "$@"
   else
     exec env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
       node "${PNPM_MJS_DEFAULT}" run start:web
@@ -35,7 +35,7 @@ if [ -f "${PNPM_MJS_DEFAULT}" ]; then
 else
   if [ "$#" -gt 0 ]; then
     exec env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
-      pnpm run start:web -- "$@"
+      pnpm run start:web "$@"
   else
     exec env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
       pnpm run start:web

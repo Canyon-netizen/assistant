@@ -371,7 +371,7 @@ def test_disabled_switch_does_not_import_recommend_in_clean_subprocess(tmp_path)
         os.environ["ASSISTANT_DATA_DIR"] = sys.argv[2]
         os.environ["ARXIV_DAILY_CONFIG"] = sys.argv[3]
         from app.backend import daily_papers
-        from skills import arxiv_daily
+        from skills.research import arxiv_daily
 
         calls = []
         def fake_digest(**kwargs):

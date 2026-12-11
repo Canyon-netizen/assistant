@@ -201,39 +201,163 @@ def test_装置自证_跑的是真库(real_grading):
     assert n_papers > 10_000, "篇数不像真库（%d）⇒ 装置指错了库" % n_papers
 
 
+def _stored_grade_totals(conn):
+    counts = dict(conn.execute(
+        "SELECT p.id, COUNT(c.paper_id) FROM papers p "
+        "LEFT JOIN chunks c ON c.paper_id=p.id GROUP BY p.id"
+    ))
+    has_receipts = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='paper_index_content'"
+    ).fetchone()
+    certified = dict(conn.execute("SELECT paper_id, grade FROM paper_index_content")) if has_receipts else {}
+    want = dict.fromkeys(GRADES, 0)
+    for paper_id, n in counts.items():
+        legacy = "body" if n >= MIN_BODY_CHUNKS else "abstract_only" if n else "none"
+        want[certified.get(paper_id, legacy)] += 1
+    return want
+
+
 def test_真库里facets的三档计数与判据自己的SQL一致(real_grading):
-    """⚖ 尺子在本判据这边（自己数块数），产品那边只给计数。"""
     conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
     try:
-        want = {"body": 0, "abstract_only": 0, "none": 0}
-        for (n,) in conn.execute(
-                "SELECT COUNT(*) FROM chunks GROUP BY paper_id"):
-            if n >= MIN_BODY_CHUNKS:
-                want["body"] += 1
-            elif n > 0:
-                want["abstract_only"] += 1
-        want["none"] = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0] \
-            - want["body"] - want["abstract_only"]
+        want = _stored_grade_totals(conn)
     finally:
         conn.close()
 
     res = _plain(library.list_papers(limit=1))
-    bucket = (res.get("facets") or {}).get("body_grade") or {}
-    for k, v in want.items():
-        assert bucket.get(k) == v, (
-            "facets.body[%r] 应当是 %d，实为 %r" % (k, v, bucket.get(k)))
+    assert (res.get("facets") or {}).get("body_grade") == want
 
 
 def test_真库里按只有摘要筛出来的篇数与判据口径一致(real_grading):
-    """⚖ 端到端：**筛出来的篇数**也要与判据自己的 SQL 一致。"""
     conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
     try:
-        want = conn.execute(
-            "SELECT COUNT(*) FROM (SELECT paper_id, COUNT(*) n FROM chunks "
-            "GROUP BY paper_id) WHERE n > 0 AND n < ?",
-            (MIN_BODY_CHUNKS,)).fetchone()[0]
+        want = _stored_grade_totals(conn)["abstract_only"]
     finally:
         conn.close()
-    res = _plain(library.list_papers(body_grade="abstract_only", limit=1))
-    assert res.get("total") == want, (
-        "按「只有摘要」筛应当是 %d 篇，实为 %r" % (want, res.get("total")))
+    assert _plain(library.list_papers(body_grade="abstract_only", limit=1)).get("total") == want
+
+
+@pytest.fixture
+def arxiv_grading(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from db import connect
+    from db.arxiv_source import ingest_arxiv
+
+    path = tmp_path / "arxiv-cases.db"
+    short, abstract, title = "2605.14101v1", "2605.14102v1", "2605.14103v1"
+    papers = [
+        {"arxiv_id": short, "title": "Calibration note", "abstract": "A short abstract."},
+        {"arxiv_id": abstract, "title": "Calibration overview", "abstract": "Calibration evidence. " * 520},
+        {"arxiv_id": title, "title": "Calibration catalog record"},
+    ]
+    with closing(connect(str(path))) as conn:
+        ingest_arxiv(conn, papers, fulltexts={short: "Calibration transport proof."})
+        counts = dict(conn.execute("SELECT paper_id, COUNT(*) FROM chunks GROUP BY paper_id"))
+        assert counts[short] == 1
+        assert counts[abstract] >= 4
+        assert counts[title] == 1
+    monkeypatch.setattr(library, "db_path", lambda: path)
+    return path, short, abstract, title
+
+
+def test_actual_indexed_content_agrees_in_list_detail_filters_facets_and_stats(arxiv_grading):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    path, short, abstract, title = arxiv_grading
+    expected = {short: "body", abstract: "abstract_only", title: "none"}
+    app = FastAPI()
+    library.register_library_routes(app)
+    with TestClient(app) as client:
+        endpoint = "/api/papers"
+        payload = client.get(endpoint).json()
+        counts = {"body": 1, "abstract_only": 1, "none": 1}
+        assert {paper["id"]: paper["body_grade"] for paper in payload["papers"]} == expected
+        assert payload["facets"]["body_grade"] == counts
+        assert client.get(endpoint + "/stats").json()["body_grades"] == counts
+        for paper_id, grade in expected.items():
+            assert client.get(f"{endpoint}/{paper_id}").json()["body_grade"] == grade
+            filtered = client.get(endpoint, params={"body_grade": grade}).json()
+            assert _ids(filtered) == [paper_id]
+            assert filtered["facets"]["body_grade"] == counts
+        searched = client.get(endpoint, params={"q": "calibration", "body_grade": "body"}).json()
+        assert _ids(searched) == [short]
+        bibtex = client.get(endpoint + "/export.bib", params={"body_grade": "body"}).text
+        assert "Calibration note" in bibtex and "Calibration overview" not in bibtex
+        ranked = client.get(endpoint, params={"sort": "research"}).json()
+        assert {item["id"]: item["research"]["basis"] for item in ranked["papers"]} == {
+            short: "fulltext", abstract: "abstract", title: "metadata",
+        }
+
+    with sqlite3.connect(path) as conn:
+        assert library._body_grades(conn, list(expected)) == expected
+
+
+def test_replaced_chunks_clear_the_previous_content_grade(arxiv_grading):
+    path, short, abstract, title = arxiv_grading
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE chunks SET text = ? WHERE paper_id = ?", ("A summary instead.", short))
+        conn.execute("DELETE FROM chunks WHERE paper_id = ?", (abstract,))
+        conn.execute("INSERT INTO chunks(paper_id, seq, text) VALUES (?, ?, ?)", (title, 1, "An abstract."))
+    assert _plain(library.get_paper(short))["body_grade"] == "abstract_only"
+    assert _plain(library.get_paper(abstract))["body_grade"] == "none"
+    assert _plain(library.get_paper(title))["body_grade"] == "abstract_only"
+
+
+def test_existing_database_is_migrated_on_write_without_reclassifying_its_legacy_chunks(graded_db):
+    from contextlib import closing
+
+    from db import _reset_init_cache, connect
+
+    # Simulate opening a database made before the new table and triggers.
+    with closing(sqlite3.connect(graded_db)) as conn:
+        for name in ("insert", "update", "delete"):
+            conn.execute("DROP TRIGGER paper_index_content_chunks_" + name)
+        conn.execute("DROP TABLE paper_index_content")
+        conn.commit()
+
+    legacy = _plain(library.list_papers(body_grade="body"))
+    assert _ids(legacy) == ["four"]
+    with closing(sqlite3.connect(graded_db)) as conn:
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='paper_index_content'"
+        ).fetchone() is None
+
+    _reset_init_cache()
+    with closing(connect(str(graded_db))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM paper_index_content").fetchone()[0] == 0
+    assert _plain(library.list_papers())["facets"]["body_grade"] == {"body": 1, "abstract_only": 2, "none": 1}
+
+
+def test_failed_index_replacement_restores_the_previous_content_grade(arxiv_grading):
+    from contextlib import closing
+
+    path, short, _, _ = arxiv_grading
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DELETE FROM chunks WHERE paper_id = ?", (short,))
+        assert conn.execute("SELECT grade FROM paper_index_content WHERE paper_id=?", (short,)).fetchone() is None
+        conn.rollback()
+        assert conn.execute("SELECT grade FROM paper_index_content WHERE paper_id=?", (short,)).fetchone() == ("body",)
+    assert _plain(library.get_paper(short))["body_grade"] == "body"
+
+
+def test_list_filter_and_card_use_one_snapshot_during_reindex(arxiv_grading, monkeypatch):
+    from contextlib import closing
+
+    path, short, _, _ = arxiv_grading
+    original = library._query_papers
+
+    def query_then_reindex(*args, **kwargs):
+        result = original(*args, **kwargs)
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("UPDATE chunks SET text=? WHERE paper_id=?", ("Only a summary now.", short))
+            writer.commit()
+        return result
+
+    monkeypatch.setattr(library, "_query_papers", query_then_reindex)
+    listed = _plain(library.list_papers(body_grade="body"))
+    assert _ids(listed) == [short]
+    assert listed["papers"][0]["body_grade"] == "body"
+    assert listed["facets"]["body_grade"] == {"body": 1, "abstract_only": 1, "none": 1}
+    assert _plain(library.get_paper(short))["body_grade"] == "abstract_only"

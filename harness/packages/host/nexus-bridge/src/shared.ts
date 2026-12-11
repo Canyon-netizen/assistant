@@ -162,7 +162,7 @@ export interface NexusPaperItem {
   readonly score?: number | null
   readonly categories?: readonly string[]
   readonly has_fulltext?: boolean
-  readonly body_grade?: string
+  readonly body_grade?: string | null
   readonly vector?: NexusPaperVectorCoverage
   readonly hit?: NexusPaperHit
   readonly research?: NexusPaperResearchRank | null
@@ -774,12 +774,44 @@ export interface NexusWorkflowSummaryItem {
   readonly steps?: number
 }
 
+export interface NexusWorkflowRunStep {
+  readonly id: string
+  readonly status: string
+  readonly warning?: string | null
+  readonly error?: string | null
+  readonly accept?: string | null
+  readonly accept_declared?: boolean
+  readonly accept_detail?: string | null
+}
+
+export interface NexusWorkflowApproval {
+  readonly request_id: string
+  readonly step_id: string
+  readonly state: string
+  readonly expires_at?: number
+  readonly preview?: {
+    readonly state: string
+    readonly value?: unknown
+    readonly redacted?: boolean
+    readonly blocked_reason?: string
+  }
+}
+
 export interface NexusWorkflowRunItem {
   readonly run_id: string
+  readonly name?: string
   readonly workflow?: string
   readonly status?: string
+  readonly approval?: NexusWorkflowApproval | null
   readonly created_at?: string
   readonly awaiting_approval?: boolean
+  readonly steps?: readonly NexusWorkflowRunStep[]
+  readonly acceptance?: { readonly failed?: number }
+  readonly error?: string | null
+  readonly reason?: string
+  readonly stop_requested?: boolean
+  readonly stop_reason?: string
+  readonly history_status?: { readonly state: string; readonly reason?: string }
 }
 
 export interface NexusAcademicProfileItem {

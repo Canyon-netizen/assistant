@@ -10,10 +10,13 @@ import sqlite3
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic, sleep
 
 from core.paths import data_path
 from core.records import MemoryItem, RunEvent
 
+
+_BUSY_TIMEOUT_SECONDS = 30
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS paper_feedback (
@@ -44,14 +47,28 @@ CREATE TABLE IF NOT EXISTS run_events (
 """
 
 
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    # SQLite 的日志模式切换在锁升级竞争时可能直接返回 SQLITE_BUSY。
+    deadline = monotonic() + _BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            return
+        except sqlite3.OperationalError as exc:
+            remaining = deadline - monotonic()
+            if str(exc) != "database is locked" or remaining <= 0:
+                raise
+            sleep(min(0.01, remaining))
+
+
 def connect_state(path=None) -> sqlite3.Connection:
     """打开状态库；等待写锁最多 30 秒，调用方负责关闭连接。"""
     path = data_path("assistant_state.db") if path is None else Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30)
+    conn = sqlite3.connect(str(path), timeout=0)
     try:
-        conn.execute("PRAGMA busy_timeout=30000")
-        conn.execute("PRAGMA journal_mode=WAL")
+        _enable_wal(conn)
+        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_SECONDS * 1000}")
         conn.executescript(_SCHEMA)
     except Exception:
         conn.close()
@@ -61,13 +78,7 @@ def connect_state(path=None) -> sqlite3.Connection:
 
 def open_state(path) -> sqlite3.Connection:
     """打开已初始化的状态库；只设置连接级等待时间，不建表或重设 WAL。"""
-    conn = sqlite3.connect(str(path), timeout=30)
-    try:
-        conn.execute("PRAGMA busy_timeout=30000")
-    except Exception:
-        conn.close()
-        raise
-    return conn
+    return sqlite3.connect(str(path), timeout=_BUSY_TIMEOUT_SECONDS)
 
 
 FEEDBACK_STATES = ('saved', 'read', 'hidden', 'rating', 'not_interested', 'meeting', 'project')

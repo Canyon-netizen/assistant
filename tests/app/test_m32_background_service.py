@@ -307,55 +307,69 @@ def test_readiness_wait_stops_on_shutdown(monkeypatch):
     connect.assert_called_once()
 
 
-@pytest.mark.parametrize("attach", [True, False])
-def test_gui_attaches_or_owns_backend(monkeypatch, service_paths, attach, capsys):
-    actions = Mock()
-    lock = actions.lock.return_value
-    lock.acquire.return_value = (True, None)
-    actions.read.return_value = {"mode": "background", "port": 8790} if attach else None
-    actions.find_port.return_value = 7860
-    actions.ready.return_value = True
-    monkeypatch.delenv("ASSISTANT_LOCK_PORT", raising=False)
-    monkeypatch.setitem(sys.modules, "webview", actions.webview)
-    monkeypatch.setattr(desktop, "data_root", lambda: service_paths)
-    monkeypatch.setattr(desktop, "_setup_runtime_logging", lambda: None)
-    monkeypatch.setattr(desktop, "_ollama_bootstrap", lambda: ("skip", "测试"))
-    monkeypatch.setattr(desktop.threading, "Thread", Mock())
-    monkeypatch.setattr(desktop, "_on_loaded", lambda window, callback: callback(window))
-    for name, mock in {
-        "SingleInstanceLock": actions.lock,
-        "read_live_runtime_service": actions.read,
-        "_find_free_port": actions.find_port,
-        "_wait_for_port": actions.ready,
-        "BackendWatchdog": actions.watchdog,
-        "write_runtime_service": actions.write,
-        "clear_runtime_service": actions.clear,
-        "kickstart_if_installed": actions.kickstart,
-    }.items():
-        monkeypatch.setattr(desktop, name, mock)
+@pytest.mark.parametrize(("live", "override", "expected_port"), [
+    (None, None, None),
+    ({"mode": "background", "port": 8790}, None, "8790"),
+    ({"mode": "gui", "port": 8790}, None, None),
+    ({"mode": "background", "port": 8790}, "7979", "7979"),
+])
+def test_source_entry_delegates_backend_to_workbench(monkeypatch, tmp_path, live, override, expected_port):
+    monkeypatch.setattr(desktop, "is_frozen", lambda: False)
+    monkeypatch.setattr(desktop, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(desktop.sys, "platform", "darwin")
+    monkeypatch.delenv("NEXUS_PYTHON_BIN", raising=False)
+    monkeypatch.delenv("NEXUS_BACKEND_URL", raising=False)
+    monkeypatch.delenv("APP_PORT", raising=False)
+    if override:
+        monkeypatch.setenv("APP_PORT", override)
+    find_backend = Mock(return_value=live)
+    monkeypatch.setattr(desktop, "read_live_runtime_service", find_backend)
+    run = Mock(return_value=subprocess.CompletedProcess([], 7))
+    monkeypatch.setattr(desktop.subprocess, "run", run)
+    start_backend = Mock()
+    monkeypatch.setattr(desktop, "_start_backend", start_backend)
 
-    assert desktop.main() == 0
-    actions.lock.assert_called_once_with(port=47829)
-    actions.read.assert_called_once_with(verify_http=True)
-    actions.webview.start.assert_called_once()
-    lock.release.assert_called_once()
-    port = 8790 if attach else 7860
-    window = actions.webview.create_window.return_value
-    window.load_url.assert_called_once_with(f"http://127.0.0.1:{port}/welcome")
-    if attach:
-        actions.find_port.assert_not_called()
-        actions.watchdog.assert_not_called()
-        actions.write.assert_not_called()
-        actions.clear.assert_not_called()
-        actions.kickstart.assert_not_called()
-        assert "关窗 → 保留后台常驻服务运行" in capsys.readouterr().out
+    assert desktop.main(["--no-open", "--port", "4321"]) == 7
+    expected_script = desktop.APP_ROOT / "scripts" / "dev" / "start_nexus.sh"
+    assert run.call_args.args == (["bash", str(expected_script), "--no-open", "--port", "4321"],)
+    kwargs = run.call_args.kwargs
+    assert kwargs["cwd"] == desktop.APP_ROOT
+    assert kwargs["env"]["NEXUS_PYTHON_BIN"] == sys.executable
+    assert kwargs["env"]["ASSISTANT_DATA_DIR"] == str(tmp_path.resolve())
+    assert kwargs["env"].get("APP_PORT") == expected_port
+    if override:
+        find_backend.assert_not_called()
     else:
-        actions.watchdog.assert_called_once_with(port=7860, max_restarts=3)
-        actions.watchdog.return_value.start.assert_called_once()
-        actions.write.assert_called_once_with(pid=os.getpid(), port=7860, mode="gui")
-        assert actions.mock_calls[-4:] == [
-            call.clear(os.getpid()), call.watchdog().stop(), call.lock().release(), call.kickstart(),
-        ]
+        find_backend.assert_called_once_with(verify_http=True)
+    start_backend.assert_not_called()
+
+
+def test_windows_source_entry_uses_pnpm_without_bash(monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop, "is_frozen", lambda: False)
+    monkeypatch.setattr(desktop, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(desktop.sys, "platform", "win32")
+    monkeypatch.setattr(desktop, "read_live_runtime_service", lambda **kwargs: None)
+    monkeypatch.setenv("NEXUS_PYTHON_BIN", "custom-python")
+    package_manager = str(tmp_path / "pnpm.cmd")
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: package_manager if name == "pnpm" else None)
+    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(desktop.subprocess, "run", run)
+
+    assert desktop.main(["--no-open"]) == 0
+    assert run.call_args.args == ([
+        package_manager, "--dir", str(desktop.APP_ROOT / "harness"), "run", "start:web", "--no-open",
+    ],)
+    assert run.call_args.kwargs["env"]["NEXUS_PYTHON_BIN"] == "custom-python"
+
+
+def test_frozen_backend_direct_launch_explains_application_entry(monkeypatch, capsys):
+    monkeypatch.setattr(desktop, "is_frozen", lambda: True)
+    run = Mock()
+    monkeypatch.setattr(desktop.subprocess, "run", run)
+
+    assert desktop.main([]) == 1
+    assert "Nexus 桌面应用" in capsys.readouterr().err
+    run.assert_not_called()
 
 
 def test_background_handles_quit_without_exiting(monkeypatch):
