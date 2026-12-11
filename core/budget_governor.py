@@ -37,9 +37,12 @@ def _timestamp(value: str) -> float:
         if not isinstance(value, str) or not any(sep in value for sep in ("T", "t", " ")):
             raise ValueError
         value.encode("utf-8")
-        if value.endswith("Z"):
-            value = value[:-1] + "+00:00"
-        parsed = datetime.fromisoformat(value)
+        if "z" in value[:-1].lower():
+            raise ValueError
+        has_utc_suffix = value.endswith("Z")
+        parsed = datetime.fromisoformat(value[:-1] if has_utc_suffix else value)
+        if has_utc_suffix and parsed.tzinfo is not None:
+            raise ValueError
         return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
     except (ValueError, OverflowError, OSError):
         raise ValueError("deadline_iso / reset_at_iso 须为有效的 ISO-8601 日期时间") from None
