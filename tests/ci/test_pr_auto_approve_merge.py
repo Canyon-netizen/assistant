@@ -201,6 +201,7 @@ def test_signal_workflow_contract():
     assert isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] <= 10
     cond = job["if"]
     for snippet in (
+        "github.event.pull_request.state == 'open'",
         "github.event.pull_request.draft == false",
         "github.event.pull_request.head.repo.fork == false",
         "github.event.pull_request.head.repo.full_name == github.repository",
@@ -869,18 +870,53 @@ def test_delete_merged_pr_branch_preserves_slashes_and_is_idempotent():
     merged_pr = pr(number=304, head_ref="codex/foo-bar")
     merged_pr["merged"] = True
     merged_pr["state"] = "closed"
+    matching_ref = {"ref": "refs/heads/codex/foo-bar", "object": {"sha": SHA}}
 
-    # 1) 正常删除包含 `/` 的同仓特性分支（保留 `/` 路径分隔符）
-    client = FakeClient([(200, merged_pr, {}), (204, None, {})])
+    # 1) SHA 一致时正常删除包含 `/` 的同仓特性分支（保留 `/` 路径分隔符）
+    client = FakeClient([(200, merged_pr, {}), (200, matching_ref, {}), (204, None, {})])
     status, detail = m.delete_merged_pr_branch(client, REPO, 304)
     assert status == "deleted" and "codex/foo-bar" in detail
-    assert ("DELETE", f"/repos/{REPO}/git/refs/heads/codex/foo-bar", None) in client.calls
+    assert client.calls == [
+        ("GET", f"/repos/{REPO}/pulls/304", None),
+        ("GET", f"/repos/{REPO}/git/ref/heads/codex/foo-bar", None),
+        ("DELETE", f"/repos/{REPO}/git/refs/heads/codex/foo-bar", None),
+    ]
 
-    # 2) HTTP 404 与 422 均按幂等已删除处理
+    # 2) DELETE 返回 HTTP 404 与 422 均按幂等已删除处理
     for code in (404, 422):
-        idem_client = FakeClient([(200, merged_pr, {}), (code, {"message": "Reference does not exist"}, {})])
+        idem_client = FakeClient([
+            (200, merged_pr, {}),
+            (200, matching_ref, {}),
+            (code, {"message": "Reference does not exist"}, {}),
+        ])
         status, detail = m.delete_merged_pr_branch(idem_client, REPO, 304)
         assert status == "already_deleted" and str(code) in detail
+
+    # 3) GET /git/ref 返回 404 时直接视为 already_deleted 且不发 DELETE
+    ref_404_client = FakeClient([(200, merged_pr, {}), (404, {"message": "Not Found"}, {})])
+    status, detail = m.delete_merged_pr_branch(ref_404_client, REPO, 304)
+    assert status == "already_deleted" and "404" in detail
+    assert not any(c[0] == "DELETE" for c in ref_404_client.calls)
+
+    # 4) GET /git/ref 返回前缀匹配 list 或 ref 不匹配 dict 时视为 already_deleted 且不发 DELETE
+    for non_exact_ref in (
+        [{"ref": "refs/heads/codex/foo-bar-next", "object": {"sha": SHA}}],
+        {"ref": "refs/heads/codex/foo-bar-next", "object": {"sha": SHA}},
+    ):
+        prefix_client = FakeClient([(200, merged_pr, {}), (200, non_exact_ref, {})])
+        status, _ = m.delete_merged_pr_branch(prefix_client, REPO, 304)
+        assert status == "already_deleted"
+        assert not any(c[0] == "DELETE" for c in prefix_client.calls)
+
+    # 5) 远端分支 SHA 漂移或 object 缺失时跳过拒绝误删，绝不发 DELETE
+    for drifted_ref in (
+        {"ref": "refs/heads/codex/foo-bar", "object": {"sha": SHA2}},
+        {"ref": "refs/heads/codex/foo-bar", "object": None},
+    ):
+        drifted_client = FakeClient([(200, merged_pr, {}), (200, drifted_ref, {})])
+        status, detail = m.delete_merged_pr_branch(drifted_client, REPO, 304)
+        assert status == "skipped" and "SHA" in detail
+        assert not any(c[0] == "DELETE" for c in drifted_client.calls)
 
 
 @pytest.mark.parametrize(
@@ -903,6 +939,8 @@ def test_delete_merged_pr_branch_preserves_slashes_and_is_idempotent():
         ("dot_segment", lambda p: p["head"].__setitem__("ref", "feat/./x")),
         ("empty_ref", lambda p: p["head"].__setitem__("ref", "")),
         ("invalid_chars", lambda p: p["head"].__setitem__("ref", "feat bad?ref")),
+        ("invalid_head_sha", lambda p: p["head"].__setitem__("sha", "not-a-sha")),
+        ("missing_head_sha", lambda p: p["head"].pop("sha", None)),
     ],
 )
 def test_delete_merged_pr_branch_skips_protected_fork_unmerged_or_invalid(case, mutate):
@@ -914,7 +952,7 @@ def test_delete_merged_pr_branch_skips_protected_fork_unmerged_or_invalid(case, 
     client = FakeClient([(200, merged_pr, {})])
     status, _ = m.delete_merged_pr_branch(client, REPO, 309)
     assert status == "skipped", f"case={case} 应跳过删除"
-    assert not any(c[0] == "DELETE" for c in client.calls)
+    assert not any("/git/ref" in c[1] or c[0] == "DELETE" for c in client.calls)
 
 
 def test_post_merge_branch_delete_500_warns_without_blocking_release(monkeypatch, capsys):
@@ -927,10 +965,12 @@ def test_post_merge_branch_delete_500_warns_without_blocking_release(monkeypatch
     merged_pr = pr(number=309, head_ref="ci/automation-issue-309")
     merged_pr["merged"] = True
     merged_pr["state"] = "closed"
+    matching_ref = {"ref": "refs/heads/ci/automation-issue-309", "object": {"sha": SHA}}
 
-    # DELETE 返回 HTTP 500 时记录警告但不阻断 release_hook
+    # 1) DELETE 返回 HTTP 500 时记录警告但不阻断 release_hook
     client = FakeClient([
         (200, merged_pr, {}),
+        (200, matching_ref, {}),
         (500, {"message": "Internal Server Error"}, {}),
     ])
     m._run_post_merge_hooks(client, REPO, 309, base_branch="main")
@@ -939,6 +979,21 @@ def test_post_merge_branch_delete_500_warns_without_blocking_release(monkeypatch
     assert "HTTP 500" in out
     close_hook.assert_called_once_with(client, REPO, 309, base_branch="main")
     release_hook.assert_called_once_with(client, REPO, base_branch="main")
+
+    # 2) GET /git/ref 返回 HTTP 502 时同样记录警告且不阻断 release_hook
+    close_hook.reset_mock()
+    release_hook.reset_mock()
+    ref_err_client = FakeClient([
+        (200, merged_pr, {}),
+        (502, {"message": "Bad Gateway"}, {}),
+    ])
+    m._run_post_merge_hooks(ref_err_client, REPO, 309, base_branch="main")
+    out2 = capsys.readouterr().out
+    assert "清理已合并源分支失败（不阻断发布检查）" in out2
+    assert "HTTP 502" in out2
+    assert not any(c[0] == "DELETE" for c in ref_err_client.calls)
+    close_hook.assert_called_once_with(ref_err_client, REPO, 309, base_branch="main")
+    release_hook.assert_called_once_with(ref_err_client, REPO, base_branch="main")
 
 
 def test_workflow_run_already_auto_merged_fallback(monkeypatch):

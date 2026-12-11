@@ -587,7 +587,22 @@ def delete_merged_pr_branch(client, repo, pr_number, *, base_branch="main"):
             or "//" in head_ref
             or "." in head_ref.split("/")):
         return "skipped", f"源分支受保护或无效: {head_ref!r}"
+    head_sha = head.get("sha")
+    if not isinstance(head_sha, str) or not SHA_RE.fullmatch(head_sha):
+        return "skipped", f"源分支 head SHA 无效: {head_sha!r}"
     encoded_ref = quote(head_ref, safe="/")
+    ref_status, ref_data, _ = client.request_json("GET", f"/repos/{repo}/git/ref/heads/{encoded_ref}")
+    if ref_status == 404:
+        return "already_deleted", f"源分支已不存在（HTTP 404）: {head_ref}"
+    if not 200 <= ref_status < 300:
+        raise GitHubApiError(
+            f"查询源分支 {head_ref} 当前 SHA 失败 HTTP {ref_status}: {json.dumps(ref_data, ensure_ascii=False)}"
+        )
+    if not isinstance(ref_data, dict) or ref_data.get("ref") != f"refs/heads/{head_ref}":
+        return "already_deleted", f"源分支精确引用已不存在: {head_ref}"
+    obj = ref_data.get("object")
+    if not isinstance(obj, dict) or obj.get("sha") != head_sha:
+        return "skipped", f"源分支 {head_ref} 当前 SHA 已变化，拒绝误删"
     status, data, _ = client.request_json("DELETE", f"/repos/{repo}/git/refs/heads/{encoded_ref}")
     if 200 <= status < 300:
         return "deleted", f"已删除同仓源分支: {head_ref}"
