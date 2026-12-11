@@ -3,6 +3,7 @@ name: PR Gate
 on:
   pull_request:
     branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, dev]
   workflow_dispatch:

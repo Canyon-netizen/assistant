@@ -1,8 +1,11 @@
 name: PR Auto Approve & Merge
 
+# 标签语义说明：
+# - `ai-approved` 是唯一的自动审批放行必要标签；
+# - `auto-merge` 仅用于重触发工作流，绝不能绕过 `ai-approved` 门槛。
 on:
   workflow_run:
-    workflows: ["PR Gate"]
+    workflows: ["PR Gate", "PR Auto Merge Signal"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -13,14 +16,16 @@ on:
 permissions: {}
 
 concurrency:
-  group: pr-auto-approve-merge-${{ github.event.workflow_run.head_sha || inputs.pr_number || github.run_id }}
+  group: pr-auto-approve-merge-main
   cancel-in-progress: false
 
 jobs:
   auto-approve-and-merge:
     name: Auto Approve & Squash Merge
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository != null && github.event.workflow_run.head_repository.fork == false && github.event.workflow_run.head_repository.full_name == github.repository)
     permissions:
       actions: write
       checks: read
@@ -38,6 +43,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
           WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event }}
           WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

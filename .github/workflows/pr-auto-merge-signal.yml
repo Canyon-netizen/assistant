@@ -1,0 +1,40 @@
+name: PR Auto Merge Signal
+
+# 无特权 pull_request 信号工作流：
+# - 替代公开仓默认禁用的 pull_request_target 触发器；
+# - 仅在同仓非 Fork、非 Draft PR 转为 ready_for_review 或贴上 `ai-approved` / `auto-merge` 标签时发出无副作用信号；
+# - 下游 PR Auto Approve & Merge 通过 workflow_run 承接后仍强制校验 `ai-approved` 标签与全部 4 项 PR Gate 必检。
+on:
+  pull_request:
+    branches: [main]
+    types: [ready_for_review, labeled]
+
+permissions: {}
+
+concurrency:
+  group: pr-auto-merge-signal-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  signal:
+    name: Emit Auto Merge Signal
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.fork == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'ready_for_review' ||
+       (github.event.action == 'labeled' &&
+        (github.event.label.name == 'ai-approved' || github.event.label.name == 'auto-merge')))
+    steps:
+      - name: Emit auto-merge signal
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_LABEL: ${{ github.event.label.name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf 'PR Auto Merge Signal: pr=#%s action=%s label=%s sha=%s\n' \
+            "$PR_NUMBER" "$PR_ACTION" "${PR_LABEL:-<none>}" "$PR_HEAD_SHA"
