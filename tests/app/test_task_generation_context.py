@@ -180,13 +180,19 @@ def test_attempt_record_does_not_turn_failure_or_truncation_into_success(setup,p
 def test_bad_or_oversize_source_rejects_before_execution_and_does_not_silently_drop(setup,monkeypatch):
     client,root,tid,_,_,sent,*_=setup
     import workflows.research_context as context
-    monkeypatch.setattr(context,'MAX_CHARS',80)
-    r=client.post(RUN,json=body(tid));assert r.status_code==503 and '未截断或丢弃' in r.text
-    assert RunHistory().list()['total']==0 and sent==[]
-    monkeypatch.setattr(context,'MAX_CHARS',26000)
-    with sqlite3.connect(root/'tasks.db') as con:con.execute("UPDATE task_plan_sources SET snapshot='broken'")
-    assert client.post(RUN,json=body(tid)).status_code==503
-    assert RunHistory().list()['total']==0 and sent==[]
+    with monkeypatch.context() as limits:
+        limits.setattr(context, "MAX_CHARS", 80)
+        response = client.post(RUN, json=body(tid))
+    assert response.status_code == 503
+    assert response.json()["detail"] == "科研任务生成背景超过 80 字符。未截断或丢弃材料"
+    assert RunHistory().list()["total"] == 0 and sent == []
+
+    with sqlite3.connect(root / "tasks.db") as conn:
+        conn.execute("UPDATE task_plan_sources SET snapshot = ?", ("fixture-private-snapshot",))
+    response = client.post(RUN, json=body(tid))
+    assert response.status_code == 503
+    assert response.json()["detail"] == "无法读取关联任务的来源或批准时方案。本次运行未开始。"
+    assert RunHistory().list()["total"] == 0 and sent == []
 
 
 def test_request_cannot_supply_its_own_generation_background(setup):

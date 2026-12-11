@@ -124,28 +124,6 @@ def test_未知属性安静返回不抛(bridge):
     assert bridge.whatever_you_want is None
 
 
-# ── 接线 ──────────────────────────────────────────────────────────
-
-def test_app_py_把桥接注进窗口():
-    src = (ROOT / "app" / "app.py").read_text(encoding="utf-8")
-    assert "js_api=_DesktopBridge()" in src, (
-        "create_window 必须传 js_api，否则页面里的 window.pywebview.api 不存在")
-    assert "from app.desktop_bridge import DesktopBridge" in src
-
-
-def test_前端只接带data_ext的链接且没有API时放行():
-    """浏览器 / 开发模式下没有 pywebview.api ⇒ 原样放行，行为不变。"""
-    src = (ROOT / "app/frontend/js/papers.js").read_text(encoding="utf-8")
-    body = src[src.index("function mountExternalLinkBridge"):
-               src.index("function toast")]
-    assert "a[data-ext]" in body, "只该接管标记了 data-ext 的链接"
-    # 没有 api 时直接 return（不 preventDefault）⇒ 浏览器行为不变
-    assert "typeof api.open_external !== 'function') return;" in body, (
-        "没有桥接时必须原样放行，否则开发模式的外链会失效")
-    assert "ev.preventDefault()" in body, "有桥接时要阻止默认跳转"
-    assert "mountExternalLinkBridge" in src, "必须真的被挂上（mountShell）"
-
-
 # ── 文本落盘：导出会话要真能把文件交到用户手里 ────────────────────
 #
 # 为什么不用系统「另存为」对话框（2026-10-02 实测 pywebview 6.2.1）：

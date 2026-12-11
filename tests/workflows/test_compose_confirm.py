@@ -21,6 +21,8 @@
 """
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from pathlib import Path
 
 import pytest
@@ -76,6 +78,21 @@ def test_confirm_consumes_the_plan():
     pid = hold_plan(_plan(topic="RAG"))
     assert confirm_plan(pid) is not None
     assert confirm_plan(pid) is None, "同一条计划被确认了两次"
+
+
+def test_concurrent_confirmation_consumes_the_bound_plan_once():
+    pid = hold_plan(_plan(topic="RAG"), run_id="reserved-run")
+    barrier = Barrier(8, timeout=3)
+
+    def confirm(_):
+        barrier.wait()
+        return confirm_plan(pid)
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        results = list(workers.map(confirm, range(8)))
+    assert [result for result in results if result is not None] == [{
+        "template": "lit_map", "params": {"topic": "RAG"}, "run_id": "reserved-run",
+    }]
 
 
 def test_peek_does_not_consume():

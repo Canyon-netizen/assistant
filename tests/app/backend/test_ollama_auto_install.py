@@ -10,7 +10,6 @@
 **同一份文件里自相矛盾的两句**，代码服从后一句。
 
 `tests/` 里对此的覆盖是零：
-`test_ollama_bootstrap.py` 守的是 ready/skip/need 三态文案，
 `test_ollama_app_discovery.py` 守的是「别把人指到 brew 上」——
 **没有一条断言「能装」**，因为这件事压根不存在。
 （本项目通则：全 PASS 的判据等于没有判据；而这里连判据的缺席都是合理的，

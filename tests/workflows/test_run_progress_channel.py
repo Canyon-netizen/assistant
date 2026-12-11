@@ -283,7 +283,7 @@ def test_错误上报会让前端看得见():
     不发这一条 ⇒ 前端一直显示「运行中」⇒ 又一个假绿灯。"""
     c7 = _c7()
     c7._RUN_TASK_T0["r4"] = 0
-    c7._publish_error("r4", RuntimeError("后台炸了"))
+    c7._publish_error("r4", "请求处理失败，请稍后重试")
     snap = c7._RUN_PROGRESS["r4"]
     assert snap["status"] == "failed"
-    assert "后台炸了" in snap["error"]
+    assert snap["error"] == "请求处理失败，请稍后重试"

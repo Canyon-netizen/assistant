@@ -1,7 +1,16 @@
-"""app — 桌面 GUI app 包入口。"""
+"""Nexus research application package."""
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .app import main as main, main_dev as main_dev
+
 __all__ = ["main"]
 
-from .app import main, main_dev
 
-if __name__ == "__main__":
-    main()
+def __getattr__(name: str):
+    if name in ("main", "main_dev"):
+        from . import app
+
+        return getattr(app, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

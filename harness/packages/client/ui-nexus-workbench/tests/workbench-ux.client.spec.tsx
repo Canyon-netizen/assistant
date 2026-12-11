@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NexusWorkbenchPage } from '../src/client/NexusWorkbenchPage.tsx'
+import { PaperSearchEvidence } from '../src/client/PaperSearchEvidence.tsx'
 import css from '../src/client/NexusWorkbenchPage.module.css'
 import { type Fetcher } from '../src/client/api.ts'
 import { en, type NexusWorkbenchKey } from '../src/client/locales.ts'
@@ -56,6 +57,93 @@ it('shows the matched section and keeps nearby context distinct from the actual 
   await view.findByText('Nearby text · Discussion')
   expect(view.getByText('Readable nearby context.')).toBeTruthy()
   await view.findByText(paper.abstract)
+})
+
+it('shows when the indexed-body total could not be measured', async () => {
+  const fetcher: Fetcher = async input => {
+    const url = new URL(String(input), 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers/stats') {
+      return Response.json({ status: 'ok', papers: 4, chunks: 12, body_grades: null, with_fulltext: 3 })
+    }
+    if (url.pathname === '/nexus/api/papers') {
+      return Response.json({
+        status: 'ok', papers: [{ id: 'old-library', title: 'Legacy record', body_grade: null }],
+      })
+    }
+    return Response.json({})
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  fireEvent.click(view.getByRole('button', { name: t('tab.papers') }))
+  await view.findByText('4 papers · 12 chunks · Indexed body count unavailable')
+  const record = (await view.findByRole('heading', { name: 'Legacy record' })).closest('article')!
+  expect(within(record).getByText(t('papers.gradeUnknown'))).toBeTruthy()
+  expect(within(record).queryByText(t('papers.grade.none'))).toBeNull()
+  expect(view.queryByText(/3 full-body indexed/u)).toBeNull()
+})
+
+it('does not show a no-matches result when the library cannot be read', async () => {
+  const fetcher: Fetcher = async input => {
+    const url = new URL(String(input), 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers/stats') {
+      return Response.json({ status: 'ok', degraded: true, degraded_kind: 'no_db', papers: 0, chunks: 0 })
+    }
+    if (url.pathname === '/nexus/api/papers') return Response.json({ status: 'ok', degraded: true, papers: [] })
+    return Response.json({})
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  fireEvent.click(view.getByRole('button', { name: t('tab.papers') }))
+  await view.findByText(t('papers.loadFailed'))
+  expect(view.queryByText(t('papers.empty'))).toBeNull()
+  expect(view.queryByText(t('papers.partialResults'))).toBeNull()
+})
+
+it('hides counts from the old selection while filters update', async () => {
+  let resolveFiltered!: (response: Response) => void
+  const filtered = new Promise<Response>(resolve => { resolveFiltered = resolve })
+  const fetcher: Fetcher = async input => {
+    const url = new URL(String(input), 'http://localhost/')
+    if (url.pathname === '/nexus/status') return statusResponse()
+    if (url.pathname === '/nexus/api/papers') {
+      if (url.searchParams.get('added')) return filtered
+      return Response.json({
+        status: 'ok', papers: [],
+        facets: { body_grade: { body: 4, abstract_only: 0, none: 0 }, added: { '2026-12-09': 4 } },
+      })
+    }
+    return Response.json({})
+  }
+  const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t as never} />)
+  fireEvent.click(view.getByRole('button', { name: t('tab.papers') }))
+  const grades = await view.findByRole('combobox', { name: t('papers.filter.bodyGrade') })
+  const oldLabel = t('papers.grade.body') + ' (4)'
+  expect(within(grades).getByRole('option', { name: oldLabel })).toBeTruthy()
+  expect(within(grades).getByRole('option', { name: t('papers.grade.none') + ' (0)' })).toBeTruthy()
+  const date = view.getByRole('combobox', { name: t('papers.filter.added') }) as HTMLSelectElement
+  try {
+    fireEvent.change(date, { target: { value: '2026-12-09' } })
+    expect(view.getByText(t('papers.loading'))).toBeTruthy()
+    expect(within(grades).queryByRole('option', { name: oldLabel })).toBeNull()
+    expect(date.value).toBe('2026-12-09')
+  } finally {
+    resolveFiltered(Response.json({
+      status: 'ok', papers: [],
+      facets: { body_grade: { body: 1, abstract_only: 0, none: 0 }, added: { '2026-12-09': 4 } },
+    }))
+  }
+  await within(grades).findByRole('option', { name: t('papers.grade.body') + ' (1)' })
+})
+
+it.each([true, false, undefined])('uses the quote verdict independently of the passage category (%s)', async quotable => {
+  const hit = {
+    text: 'The reference is discussed here.',
+    kind: 'formula',
+    ...(quotable === undefined ? {} : { quotable }),
+  }
+  const view = render(<PaperSearchEvidence hit={hit} expanded={false} t={t as never} />)
+  expect(view.getByText(hit.text)).toBeTruthy()
+  expect(Boolean(view.queryByText(t('papers.hitCheckOriginal')))).toBe(quotable !== true)
 })
 
 it('keeps the backend research ranking, ties and basis when searching the library', async () => {

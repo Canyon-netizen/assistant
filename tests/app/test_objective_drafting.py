@@ -163,7 +163,8 @@ def test_unconfigured_returns_503(setup, monkeypatch):
     monkeypatch.setattr(config.llm, 'ollama_model', '')
     response = client.post(API, json={'draft_text': '草稿'})
     assert response.status_code == 503
-    assert '未选择本地模型' in response.json()['detail']
+    detail = response.json()['detail']
+    assert '未选择' in detail and 'Ollama' in detail and '模型' in detail
 
 
 def test_model_exception_returns_public_503_and_records_failure(setup, model, monkeypatch):

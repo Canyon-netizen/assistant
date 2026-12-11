@@ -1,5 +1,6 @@
 """状态库的追加语义、契约往返与台账汇总。"""
 import json
+import sqlite3
 from contextlib import closing
 from dataclasses import fields
 
@@ -21,6 +22,28 @@ def test_schema_is_idempotent_and_separate(tmp_path):
             assert memory_columns == ({field.name for field in fields(MemoryItem)} - {"provenance"}) | {"provenance_json"}
             event_columns = {row[1] for row in conn.execute("PRAGMA table_info(run_events)")}
             assert event_columns == {field.name for field in fields(RunEvent)}
+
+
+def test_connect_state_waits_for_reader_when_enabling_wal(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    with closing(sqlite3.connect(path)) as reader:
+        reader.execute("CREATE TABLE legacy_data (value TEXT)")
+        reader.execute("INSERT INTO legacy_data VALUES ('preserved')")
+        reader.commit()
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT value FROM legacy_data").fetchone() == ("preserved",)
+        assert reader.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+        def release_reader(_delay):
+            assert reader.in_transaction
+            reader.rollback()
+
+        monkeypatch.setattr(state, "sleep", release_reader)
+        with closing(state.connect_state(path)) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert conn.execute("SELECT value FROM legacy_data").fetchone() == ("preserved",)
+            assert state.user_state_of(conn, []) == {}
+        assert not reader.in_transaction
 
 
 def test_open_state_reads_and_writes_initialized_database(tmp_path):

@@ -8,8 +8,8 @@
 # 后端服务
 python -m app.backend.server
 
-# 桌面应用
-python -m app.app
+# Nexus 浏览器工作台，先完成安装指南中的依赖构建
+bash scripts/dev/start_nexus.sh
 ```
 
 ### 日志级别
@@ -24,7 +24,7 @@ python -m app.backend.server
 
 #### 服务无法启动
 
-1. 检查端口是否被占用：`lsof -i :8765`
+1. 检查端口是否被占用：`lsof -i :3080 -i :7860`
 2. 检查配置文件：`python -m app.config.check`
 3. 查看错误日志：`tail -f ~/.local/state/assistant/logs/*.log`
 

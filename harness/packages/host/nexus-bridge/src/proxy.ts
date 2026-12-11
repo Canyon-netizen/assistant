@@ -74,6 +74,7 @@ const ALLOWED_GET_EXACT = new Set([
   '/workflows/runs',
   '/workflows/output',
   '/workflows/output/download',
+  '/research-artifacts',
   '/academic/prompts',
   '/format-templates',
   '/personal-memory',
@@ -103,6 +104,7 @@ const ALLOWED_POST_EXACT = new Set([
   '/daily-todos/briefing/generate',
   '/scheduled-tasks',
   '/research-projects',
+  '/research-projects/objective-draft',
   '/paper-studio/manuscripts',
   '/paper-studio/figures/advise',
   '/paper-studio/figures/render',
@@ -185,7 +187,7 @@ const SAFE_PROJECT_EVIDENCE_EXPORTS_PATH = /^\/research-projects\/[a-f0-9]{32}\/
 const SAFE_PROJECT_EVIDENCE_PREVIEW_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/preview$/
 const SAFE_PROJECT_EVIDENCE_MEETING_TEMPLATE_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/meeting-template$/
 const SAFE_PROJECT_EVIDENCE_DOWNLOAD_PATH = /^\/research-projects\/[a-f0-9]{32}\/evidence-exports\/[a-f0-9]{32}\/(meeting|writing|progress)$/
-const SAFE_PROJECT_ID_PATH = /^\/research-projects\/([A-Za-z0-9_-]{1,64})$/
+const SAFE_PROJECT_ID_PATH = /^\/research-projects\/(?!objective-draft$)([A-Za-z0-9_-]{1,64})$/
 const SAFE_PROJECT_SHELF_READ_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers(?:\/(?:search|excerpts))?$/
 const SAFE_PROJECT_SHELF_WRITE_PATH = /^\/research-projects\/[A-Za-z0-9_-]{1,64}\/papers\/changes$/
 const SAFE_PLAN_LIST_PATH = /^\/research-projects\/[a-f0-9]{32}\/plans$/
@@ -214,7 +216,7 @@ const SAFE_SUBAGENT_RUN_CANCEL_PATH = /^\/subagents\/runs\/([A-Za-z0-9_.:-]{1,12
 const SAFE_WORKFLOW_NAME_PATH = /^\/workflows\/(?!runs$|output$|definitions$|confirm$|ai-distill$|ai-generate$)([A-Za-z0-9_.-]{1,128})$/
 const SAFE_WORKFLOW_RUN_TRIGGER_PATH = /^\/workflows\/([A-Za-z0-9_.-]{1,128})\/run$/
 const SAFE_WORKFLOW_DEF_PATH = /^\/workflows\/definitions\/([A-Za-z0-9_.-]{1,128})$/
-const SAFE_WORKFLOW_RUN_ID_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,128})$/
+const SAFE_WORKFLOW_RUN_ID_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,160})$/
 const SAFE_WORKFLOW_RUN_ACTION_PATH = /^\/workflows\/runs\/([A-Za-z0-9_.:-]{1,128})\/(approval|stop)$/
 const SAFE_FORMAT_TEMPLATE_ID_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})$/
 const SAFE_FORMAT_TEMPLATE_ACTION_PATH = /^\/format-templates\/([A-Za-z0-9_.:-]{1,64})\/(preset|reset|preview)$/

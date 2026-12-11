@@ -2186,7 +2186,9 @@ def run_workflow(path: str, params: Dict[str, Any] | None = None,
     import sqlite3
     if not isinstance(capture_values, bool):
         raise ValueError("capture_values 须为布尔值")
-    from workflows.history import RunHistory, RunRecord, validate_run_id, RunConflict
+    from workflows.history import (
+        RunConflict, RunHistory, RunRecord, history_unavailable_reason, validate_run_id,
+    )
     from workflows.control import register_run, release_run
 
     rid = validate_run_id(run_id or (recorder.id if recorder else uuid.uuid4().hex))
@@ -2198,8 +2200,7 @@ def run_workflow(path: str, params: Dict[str, Any] | None = None,
         except RunConflict:
             raise
         except (OSError, sqlite3.Error) as exc:
-            recorder = RunRecord.unavailable(rid, Path(path).stem,
-                f"运行历史不可用：{type(exc).__name__}: {exc}")
+            recorder = RunRecord.unavailable(rid, Path(path).stem, history_unavailable_reason(exc))
 
     def publish(run):
         run.run_id = rid

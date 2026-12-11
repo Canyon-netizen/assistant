@@ -44,9 +44,11 @@ def context(task_id):
     value = {'id':task['id'], 'title':task['title'], 'source':task['source']}
     if task.get('plan_context'):
         value['plan'] = task['plan_context']
-    from workflows.research_context import prepare
+    from workflows.research_context import ResearchContextTooLarge, prepare
     try:
         prepare(value)
+    except ResearchContextTooLarge:
+        raise
     except (ValueError, TypeError) as exc:
         raise TaskSourceError('科研生成背景无法判读：'+str(exc)) from exc
     return value

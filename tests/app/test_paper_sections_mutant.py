@@ -132,11 +132,7 @@ MUTATIONS = [
     #   两层都保留是有理由的：SQL 那层少取回空行；Python 那层还挡
     #   「只有空白字符的 section」（`'   '` 过得了 `<> ''`）。
     ("detail_drops_sections",
-     [("            \"chunk_count\": chunk_count,\n"
-       "            # 有哪些小节可看。之前**没有任何端点**返回它，\n"
-       "            # 于是前端的「按小节浏览」既没有数据源也没有参数 ——\n"
-       "            # 后端 `?section=` 过滤早就能用，但没人调用。\n"
-       "            \"sections\": sections,", "            \"chunk_count\": chunk_count,")],
+     [('            "sections": sections,\n', "")],
      "_probe_detail_has_sections", True, False),
     # `sections` 在文件里出现两次（chunks 路径在前、DPR .txt 路径在后），
     # 所以「只删第一个」就是 chunks 路径，「删第二个」要带上前一行做唯一锚点。
@@ -168,7 +164,7 @@ def test_mutation_resurrects_defect(source, lib, tag, edits, probe_name, good, b
     db, conn = lib
     text = source
     for old, new in edits:
-        assert old in text, (
+        assert text.count(old) == 1, (
             "变异锚点失效：%s —— 判据被改写了，这条变异要重做" % tag)
         mutated = text.replace(old, new, 1)
         assert mutated != text, "变异没有生效（替换成了自己？）"

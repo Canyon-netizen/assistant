@@ -55,7 +55,7 @@ describe('ui-nexus-workbench plugin', () => {
         })
       }
       if (url === 'nexus/api/papers/stats') {
-        if (statsAvailable) return jsonResponse({ status: 'ok', papers: 0, chunks: 0, with_fulltext: 0 })
+        if (statsAvailable) return jsonResponse({ status: 'ok', papers: 0, chunks: 0, body_grades: { body: 0 } })
         if (status === 504) return jsonResponse({ code: 'backend-timeout' }, status)
         return jsonResponse({
           status: 'ok', degraded: true, degraded_kind: degradedKind, papers: 0, chunks: 0, body_grades: null,

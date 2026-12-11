@@ -190,29 +190,6 @@ def test_main_dev_exits_nonzero_when_fixed_port_occupied(monkeypatch, capsys):
     assert "7860" in capsys.readouterr().err
 
 
-def test_main_gui_shows_error_when_fixed_port_occupied(monkeypatch):
-    lock = Mock()
-    lock.acquire.return_value = (True, None)
-    dialog = Mock()
-    monkeypatch.setattr(desktop, "_setup_runtime_logging", lambda: None)
-    monkeypatch.setattr(desktop, "SingleInstanceLock", Mock(return_value=lock))
-    monkeypatch.setattr(desktop.threading, "Thread", Mock())
-    monkeypatch.setattr(desktop, "read_live_runtime_service", Mock(return_value=None))
-    monkeypatch.setattr(
-        desktop,
-        "_find_free_port",
-        Mock(side_effect=RuntimeError("固定端口 7860 已被占用")),
-    )
-    monkeypatch.setattr(desktop, "_show_simple_dialog", dialog)
-    monkeypatch.setattr(desktop, "clear_runtime_service", Mock())
-    monkeypatch.setattr(desktop, "kickstart_if_installed", Mock())
-
-    assert desktop.main() == 1
-    dialog.assert_called_once()
-    assert "7860" in dialog.call_args.kwargs["message"]
-    lock.release.assert_called_once()
-
-
 def test_packaging_and_check_deps_default_to_7860():
     assert check_deps.check_port.__defaults__ == (7860,)
     for rel_path, expected in [

@@ -181,6 +181,30 @@ def _scoped_search(conn, retriever, query, paper_ids, use_vector):
     return ranked, {"papers": papers}
 
 
+def _paper_search_notice(conn, retriever, *, search_metadata: bool) -> dict[str, str] | None:
+    """Use stable index states to explain why a search may be incomplete."""
+    index = retriever.index_status()
+    state = index["state"]
+    if state == "ok":
+        if search_metadata and index.get("meta_fts", {}).get("state") in ("missing", "stale"):
+            return {
+                "state": "metadata_unavailable",
+                "message": "题名和摘要索引不完整。仅依靠当前结果无法确认是否有题名或摘要命中。",
+            }
+        return None
+    if state == "empty" and conn.execute("SELECT 1 FROM papers LIMIT 1").fetchone() is None:
+        return {"state": "empty_library", "message": "本机论文库还没有论文。请先导入论文再检索。"}
+    if state in ("empty", "no_fts", "stale"):
+        return {
+            "state": "no_index",
+            "message": "正文索引缺失或为空。请检查论文导入和正文索引状态，当前无法确认是否有正文命中。",
+        }
+    return {
+        "state": "search_unavailable",
+        "message": "本机论文检索暂不可用。请检查论文库和索引状态后重试。",
+    }
+
+
 def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
                   cursor: int = 0, detail: str = "concise", *, run_id: str,
                   use_vector: bool = False, paper_ids: list[str] | None = None) -> dict[str, Any]:
@@ -202,6 +226,10 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
         if scope is not None:
             item["evidence_kind"] = hit["evidence_kind"]
         items.append(item)
+    needs_index_status = not hits if scope is None else any(
+        paper["status"] in ("opening_excerpt", "no_excerpt") for paper in scope["papers"]
+    )
+    notice = _paper_search_notice(conn, retriever, search_metadata=scope is None) if needs_index_status else None
     with conn:
         row = conn.execute(
             "INSERT INTO retrieval_log (query,result_ids,session_id) VALUES (?,?,?)",
@@ -212,6 +240,8 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
               "next_cursor": cursor + k if has_more else None, "untrusted_text": True}
     if scope is not None:
         result["scope"] = scope
+    if notice:
+        result["search_status"] = notice
     # The retriever attaches the same query-level counts to every hit.
     first_hit = hits[0] if hits else {}
     dropped_refs = first_hit.get("dropped_refs", 0)

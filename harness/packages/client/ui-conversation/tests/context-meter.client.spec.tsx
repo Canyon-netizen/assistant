@@ -68,11 +68,29 @@ describe('ContextMeter', () => {
     expect(panel.textContent).toContain('系统提示词~120')
     expect(panel.textContent).toContain('工具定义~21.5K')
     expect(panel.textContent).toContain('对话消息~477K')
-    // The occupancy bar splits into one colored segment per composition row.
-    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(3)
+    const segments = panel.getElementsByClassName(segmentClass)
+    expect(segments).toHaveLength(1)
+    expect((segments[0] as HTMLElement).style.width).toBe('25%')
     // Clicking the trigger again toggles the panel shut.
     fireEvent.click(trigger)
     expect(view.queryByRole('dialog')).toBeNull()
+  })
+
+  it('shows total occupancy independently of a much smaller local estimate', () => {
+    const view = meter({
+      contextPressure: { pressureTokens: 236_000, contextWindow: 272_000 },
+      contextBreakdown: { systemTokens: 1_700, toolsTokens: 10_800, messageTokens: 26_200 },
+    })
+    fireEvent.click(view.getByRole('button', { name: '上下文已用 87%' }))
+    const panel = view.getByRole('dialog')
+    expect(panel.textContent).toContain('~236K / 272K')
+    expect(panel.textContent).toContain('本地构成估算')
+    expect(panel.textContent).toContain('系统提示词~1.7K')
+    expect(panel.textContent).toContain('工具定义~10.8K')
+    expect(panel.textContent).toContain('对话消息~26.2K')
+    const segments = panel.getElementsByClassName(segmentClass)
+    expect(segments).toHaveLength(1)
+    expect((segments[0] as HTMLElement).style.width).toBe('87%')
   })
 
   it('renders its reading tooltip outside the composer subtree', () => {
@@ -138,7 +156,6 @@ describe('ContextMeter', () => {
     expect(panel.textContent).toContain('~32K / 128K')
     expect(panel.textContent).not.toContain('系统提示词')
     expect(panel.textContent).not.toContain('对话消息')
-    // Without composition shares, the bar falls back to one plain segment.
     expect(panel.getElementsByClassName(segmentClass)).toHaveLength(1)
   })
 

@@ -73,7 +73,7 @@ it('requires action details and keeps the form available after a failed submissi
   expect(view.getByText(en['home.jobWorking'])).toBeTruthy()
   expect(create).toHaveProperty('disabled', true)
   reply(Response.json({ detail: 'Scheduling unavailable' }, { status: 422 }))
-  expect((await view.findByRole('alert')).textContent).toBe(en['home.jobCreateFailed'])
+  expect((await view.findByText(en['home.jobCreateFailed'])).getAttribute('role')).toBe('alert')
   await waitFor(() => expect(create).toHaveProperty('disabled', false))
   expect(title).toHaveProperty('value', 'Review this week')
   expect(time).toHaveProperty('value', '16:05')

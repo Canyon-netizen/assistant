@@ -292,6 +292,31 @@
   overflow-wrap: anywhere;
 }
 
+.workflowStepSummary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.workflowStepList {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.workflowStep {
+  border-block-start: 0.5px solid var(--dsw-alias-border-l3);
+  padding: 8px 0 0;
+  font-size: 13px;
+}
+
+.workflowStep p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .cardGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
@@ -364,6 +389,10 @@
   font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
+}
+
+.researchArtifactCard {
+  overflow-wrap: anywhere;
 }
 
 .planText {
@@ -468,6 +497,18 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.workflowApprovalPreview {
+  max-block-size: 16rem;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
 }
 
 .fullAbstract {

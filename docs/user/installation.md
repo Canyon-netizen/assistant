@@ -1,102 +1,60 @@
-# Assistant 安装指南
+# Nexus 安装指南
 
-Research Assistant 支持在 macOS、Windows 和 Linux 上从源码运行。请准备 Git 和 Python 3.10+，推荐 Python 3.11 或 3.12。以下源码安装步骤均使用仓库内的 `requirements-app.txt`。 [项目仓库](https://github.com/Canyon-netizen/assistant)
+macOS、Windows 和 Linux 都可以从源码启动浏览器工作台。macOS Apple Silicon 和 Windows x64 还提供桌面安装包，Linux 发行包提供本机科研 API。 [项目发布页](https://github.com/Canyon-netizen/assistant/releases)
 
-## macOS 安装
+## 安装桌面应用
 
-### 从源码运行（推荐）
+- **macOS Apple Silicon**。打开发布页的 DMG，把 `Nexus.app` 拖到「应用程序」。安装来源确认后，按系统提示允许打开。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
+- **Windows x64**。运行发布页的 Nexus Windows 安装程序，从开始菜单打开 Nexus。
+- **Linux**。为 AppImage 增加执行权限后从终端运行，或解压发行归档并运行 `AppDir/AppRun`。需要界面时按下一节启动浏览器工作台。工作台和科研 API 可通过 `ASSISTANT_DATA_DIR` 指向同一数据目录。
 
-Apple Silicon 和 Intel Mac 都可用源码方式。使用与本机架构匹配的 Python，在终端创建虚拟环境并安装依赖。
+本地构建桌面安装包的命令见 [README](../../README.md#本地打包桌面应用)。
+
+## 从源码启动工作台
+
+准备 Git、Python 3.10–3.12，以及 Harness 所需的 Node.js 和 pnpm。工作台会自动启动或复用本机科研 API。 [Node.js 与 pnpm 版本要求](../../harness/docs/development.zh.md#前置条件)
+
+### macOS 与 Linux
 
 ```bash
 git clone https://github.com/Canyon-netizen/assistant.git
 cd assistant
 python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-app.txt
+.venv/bin/python -m pip install -r requirements-app.txt
+pnpm --dir harness install --frozen-lockfile
+pnpm --dir harness run build:artifacts
+bash scripts/dev/start_nexus.sh
 ```
 
-安装后可以在浏览器或桌面窗口使用应用。
-
-- **Web 模式**在当前终端运行 `python3 -m app.backend.server`，在浏览器打开 `http://127.0.0.1:7860`。
-- **桌面模式**运行 `python3 -m app.app`，由 PyWebView 打开应用窗口并自动启动后端。
-
-打开新的终端后，先回到仓库目录并运行 `source .venv/bin/activate`，再启动应用。
-
-### 安装 Apple Silicon 桌面包
-
-1. 在对应版本的 Assets 中查找 macOS DMG 或包含 `ResearchAssistant.app` 的归档，具体文件以该版本列出的资产为准。Intel Mac 请使用源码方式。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
-2. 打开 DMG 或解压归档，再将 `ResearchAssistant.app` 拖到「应用程序」（Applications）。
-3. 确认安装包来源后，在 Finder 右键点击应用，选择「打开」。如果 Gatekeeper 仍拦截，先尝试打开一次，再到「系统设置 → 隐私与安全性」点击「仍要打开」，按系统提示确认。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
-
-如果该版本没有合适的下载资产，可以先按源码步骤安装依赖，再在仓库根目录用以下脚本构建。
-
-```bash
-bash packaging/macos/build_app.sh
-bash packaging/macos/dmg_build.sh
-```
-
-第一条生成 `dist/ResearchAssistant.app`，第二条在 macOS 上用 `hdiutil` 生成 DMG。若 DMG 构建未成功，可以直接把已生成的应用拖入「应用程序」。
-
-## Windows 安装
-
-### 从源码运行（推荐）
-
-安装 Git 和 Python 3.10+，确认在 PowerShell 中可以运行 `git --version` 和 `python --version`。接着创建虚拟环境并安装依赖。
+### Windows PowerShell
 
 ```powershell
 git clone https://github.com/Canyon-netizen/assistant.git
 cd assistant
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements-app.txt
-```
-
-- **Web 模式**运行 `python -m app.backend.server`，然后在浏览器打开 `http://127.0.0.1:7860`。
-- **桌面模式**运行 `python -m app.app`。
-
-如果 PowerShell 策略阻止激活脚本，可以直接用虚拟环境的解释器安装和启动。
-
-```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-app.txt
-.\.venv\Scripts\python.exe -m app.backend.server
+pnpm --dir harness install --frozen-lockfile
+pnpm --dir harness run build:artifacts
+.\.venv\Scripts\python.exe -m app.app
 ```
 
-### Windows 安装包状态
+保持启动终端开启。启动器通常会打开默认浏览器。如果浏览器没有打开，请使用终端中显示的工作台地址。更新源码后重新构建工作台产物，再启动应用。
 
-仓库具备 Windows 打包脚本和 `AssistantSetup.exe` 的构建配置。项目 README 标注尚未实机验证，各版本附件以 Releases 页面为准，首次安装建议优先用源码模式。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
+## 仅启动科研 API
 
-## Linux 安装
-
-### 从源码运行
-
-安装 Git、Python 3.10+ 及对应的 `venv` 支持。接着在终端创建虚拟环境并安装依赖。
+没有图形会话的服务器可以运行无头后端。以下命令在已准备虚拟环境的 macOS 或 Linux 源码目录执行。
 
 ```bash
-git clone https://github.com/Canyon-netizen/assistant.git
-cd assistant
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-app.txt
+.venv/bin/python -m app.app --backend-only --port 7860
 ```
 
-运行 `python3 -m app.backend.server`，在浏览器打开 `http://127.0.0.1:7860`。有图形会话和 Qt 运行库时，也可以用 `python3 -m app.app` 启动桌面端。若 Qt 启动时报系统库缺失，可以先使用 Web 模式。项目的 AppImage 打包需要 appimagetool，README 标注尚未实机验证。
-
-### 无桌面服务器
-
-在服务器上进入仓库目录，激活虚拟环境并启动 Web 后端。
-
-```bash
-python3 -m app.backend.server
-```
-
-后端默认监听服务器的 `127.0.0.1:7860`。在你自己的电脑上打开另一个终端，运行下面的命令，把 `user@server` 换成实际的 SSH 登录地址。
+科研 API 默认监听 `127.0.0.1:7860`，`/api/health` 返回运行状态。远程运维时可用端口转发检查 API 健康。
 
 ```bash
 ssh -L 7860:127.0.0.1:7860 user@server
 ```
 
-保持 SSH 会话开启，在自己电脑的浏览器访问 `http://127.0.0.1:7860`。导入论文时填写服务器上可读的 PDF 目录，模型配置中的 `localhost` 也指服务器。
+保持 SSH 会话开启，在本机访问 `http://127.0.0.1:7860/api/health`。模型配置中的 `localhost` 指运行科研 API 的机器。
 
 ## 准备模型后端
 
@@ -104,7 +62,7 @@ ssh -L 7860:127.0.0.1:7860 user@server
 
 ### 1. 免 API Key 的本地 CLI Agent
 
-按各提供方的安装流程准备 MiniMax Code（`mcode`）、Claude Code（`claude`）或 Codex CLI（`codex`）。在运行 Research Assistant 的机器上，用同一系统账号在终端确认对应命令可用并完成登录。首次运行时，在「开始设置」向导步骤 1 选择「本地 CLI Agent（免 API Key，推荐）」。进入步骤 2 后，向导会自动检测本机的 CLI Agent。选择已登录的 Agent，点击「测试当前填写」验证连接，再点「下一步」保存。应用复用 CLI 登录会话，无需填写 Base URL 或 API Key。以后也可在「设置 → 模型」切换。
+按提供方的说明安装并登录 MiniMax Code、Claude Code 或 Codex CLI。使用启动 Nexus 的同一系统账号在终端确认命令可用，再从对话输入区选择对应的本机 CLI。Nexus 复用 CLI 登录会话。
 
 ### 2. 本地 Ollama
 
@@ -115,14 +73,14 @@ ollama pull qwen3:8b
 ollama list
 ```
 
-在「开始设置」中选「Ollama（本地）」，服务地址填 `http://localhost:11434`。点「刷新模型」，选择 `qwen3:8b`，再点「测试当前填写」。下载完成后，本地模型可以离线推理。 [Qwen3 8B 模型页](https://ollama.com/library/qwen3:8b)
+需要在工作台确认服务时，打开「科研工作台」中的模型与技能页，检查 Ollama 服务和已下载的模型。下载完成后，可在本机运行模型。 [Qwen3 8B 模型页](https://ollama.com/library/qwen3:8b)
 
 ### 3. 云端 API
 
 在服务商账户中创建 API Key，并查明账户可用的模型名。
 
-- **OpenAI 兼容 API**可在向导或「设置 → 模型」配置。填入服务商提供的 Base URL（OpenAI 官方为 `https://api.openai.com/v1`）、模型名和 API Key。 [OpenAI Platform](https://platform.openai.com/)
-- **Anthropic**在「设置 → 模型」配置。官方 Base URL 填 `https://api.anthropic.com`，然后填写模型名和 API Key。应用会为原生协议拼接 `/v1/messages`。 [Anthropic Console](https://console.anthropic.com/)
+- **OpenAI 兼容 API**。在模型供应商配置中填写提供方要求的 Base URL、模型名和 API Key。 [OpenAI Platform](https://platform.openai.com/)
+- **Anthropic**。使用对应供应商的 API URL、模型名和 API Key。 [Anthropic Console](https://console.anthropic.com/)
 
 ## 验证安装与健康检查
 

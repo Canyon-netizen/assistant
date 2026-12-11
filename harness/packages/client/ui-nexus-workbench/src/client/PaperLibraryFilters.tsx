@@ -11,7 +11,7 @@ const gradeStyles = {
   none: undefined,
 }
 
-function bodyGrade(value: string | undefined): NexusPaperBodyGrade | undefined {
+function bodyGrade(value: string | null | undefined): NexusPaperBodyGrade | undefined {
   return bodyGrades.find(grade => grade === value)
 }
 
@@ -22,10 +22,11 @@ function optionLabel(label: string, count: number | undefined): string {
 interface FiltersProps extends PropsLocale<'nexus.workbench'> {
   readonly filters: PaperListFilters
   readonly facets: NexusPaperFacets | undefined
+  readonly countsPending: boolean
   readonly onChange: (filters: PaperListFilters) => void
 }
 
-export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersProps) {
+export function PaperLibraryFilters({ filters, facets, countsPending, onChange, t }: FiltersProps) {
   const gradeCounts = facets?.body_grade
   const showGrades = Boolean(filters.bodyGrade) || bodyGrades.some(grade => gradeCounts?.[grade] !== undefined)
   const dateCounts = facets?.added
@@ -49,7 +50,7 @@ export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersPro
             <option value="">{t('papers.filter.allGrades')}</option>
             {bodyGrades.map(grade => (
               <option key={grade} value={grade}>
-                {optionLabel(t(`papers.grade.${grade}`), gradeCounts?.[grade])}
+                {optionLabel(t(`papers.grade.${grade}`), countsPending ? undefined : gradeCounts?.[grade])}
               </option>
             ))}
           </select>
@@ -60,7 +61,7 @@ export function PaperLibraryFilters({ filters, facets, onChange, t }: FiltersPro
           <select className={css.formInput} value={filters.added ?? ''}
             onChange={event => onChange({ ...filters, added: event.target.value || undefined })}>
             <option value="">{t('papers.filter.allDates')}</option>
-            {dates.map(date => <option key={date} value={date}>{optionLabel(date, dateCounts?.[date])}</option>)}
+            {dates.map(date => <option key={date} value={date}>{optionLabel(date, countsPending ? undefined : dateCounts?.[date])}</option>)}
           </select>
         </label>
       )}
@@ -80,17 +81,18 @@ const vectorStyles = {
 }
 
 export function PaperLibraryBadges({ body, vector, t }: PropsLocale<'nexus.workbench'> & {
-  readonly body?: string | undefined
+  readonly body?: string | null | undefined
   readonly vector?: NexusPaperVectorCoverage | undefined
 }) {
   const grade = bodyGrade(body)
   const state = vector?.state
   const vectorState = state === 'partial' && vector?.semantic_ok === true ? 'ok' : state
   const showVector = vectorState !== undefined && Object.hasOwn(vectorStyles, vectorState)
-  if (!grade && !showVector) return null
+  if (!grade && body !== null && !showVector) return null
   return (
     <div className={css.badgeRow}>
       {grade && <span className={clsx(css.pill, gradeStyles[grade])}>{t(`papers.grade.${grade}`)}</span>}
+      {body === null && <span className={css.pill}>{t('papers.gradeUnknown')}</span>}
       {showVector && (
         <span className={clsx(css.pill, vectorStyles[vectorState])} title={vector?.what}>
           {t(`papers.vector.${vectorState}`)}

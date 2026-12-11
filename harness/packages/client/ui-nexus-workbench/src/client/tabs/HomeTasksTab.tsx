@@ -23,6 +23,7 @@ import {
 } from '../api.ts'
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { ResearchArtifactsPanel } from './ResearchArtifactsPanel.tsx'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface HomeTasksTabProps {
@@ -389,6 +390,7 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
             </div>
           ))}
       </article>
+      <ResearchArtifactsPanel fetcher={fetcher} t={t} />
     </section>
   )
 }

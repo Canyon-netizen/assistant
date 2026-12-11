@@ -23,12 +23,12 @@ import {
   resetPermissionsPolicy,
   runSubagent,
   runWorkflowByName,
-  stopWorkflowRun,
   sweepSuperAgentWatchdog,
   updatePermissionsPolicy,
   type Fetcher,
 } from '../api.ts'
 import css from '../NexusWorkbenchPage.module.css'
+import { isActiveWorkflowRun, WorkflowRunCard } from './WorkflowRunCard.tsx'
 
 export interface OrchestrationTabProps {
   readonly fetcher: Fetcher
@@ -56,7 +56,23 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
 
   const [workflows, setWorkflows] = useState<readonly NexusWorkflowSummaryItem[]>([])
   const [workflowRuns, setWorkflowRuns] = useState<readonly NexusWorkflowRunItem[]>([])
+  const [submittedRuns, setSubmittedRuns] = useState<readonly NexusWorkflowRunItem[]>([])
+  const [startingWorkflow, setStartingWorkflow] = useState<string>()
   const [wfTopic, setWfTopic] = useState('')
+  const [workflowStartError, setWorkflowStartError] = useState<string>()
+
+  const runsById = new Map(submittedRuns.map(run => [run.run_id, run]))
+  for (const run of workflowRuns) runsById.set(run.run_id, run)
+  const runs = [...runsById.values()]
+  const visibleWorkflowRuns = [
+    ...runs.filter(isActiveWorkflowRun),
+    ...runs.filter(run => !isActiveWorkflowRun(run)).slice(0, 6),
+  ]
+
+  const updateWorkflowRun = useCallback((updated: NexusWorkflowRunItem) => {
+    setWorkflowRuns(previous => previous.map(run => run.run_id === updated.run_id ? updated : run))
+    setSubmittedRuns(previous => previous.map(run => run.run_id === updated.run_id ? updated : run))
+  }, [])
 
   const loadCurrent = useCallback(async () => {
     setLoading(true)
@@ -69,12 +85,33 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
       } else if (sub === 'squads') {
         setSubOverview(await fetchSubagentsOverview(fetcher))
       } else {
-        const [wfRes, runsRes] = await Promise.all([
+        const [templates, recent, pending, running] = await Promise.allSettled([
           fetchWorkflows(fetcher),
           fetchWorkflowRuns(fetcher),
+          fetchWorkflowRuns(fetcher, 'pending'),
+          fetchWorkflowRuns(fetcher, 'running'),
         ])
-        setWorkflows(wfRes.templates ?? wfRes.workflows ?? [])
-        setWorkflowRuns(runsRes.runs ?? [])
+        if (templates.status === 'fulfilled') {
+          setWorkflows(templates.value.templates ?? templates.value.workflows ?? [])
+        }
+        const listed = new Map<string, NexusWorkflowRunItem>()
+        for (const result of [running, pending, recent]) {
+          if (result.status === 'fulfilled') {
+            for (const run of result.value.runs ?? []) listed.set(run.run_id, run)
+          }
+        }
+        if ([recent, pending, running].some(result => result.status === 'fulfilled')) {
+          setWorkflowRuns(previous => [
+            ...listed.values(),
+            ...previous.filter(run => !listed.has(run.run_id) && (
+              (run.status === 'pending' && pending.status === 'rejected') ||
+              (run.status === 'running' && running.status === 'rejected')
+            )),
+          ])
+          setSubmittedRuns(previous => previous.filter(run => !listed.has(run.run_id)))
+        }
+        const failed = [templates, recent, pending, running].find(result => result.status === 'rejected')
+        if (failed?.status === 'rejected') throw failed.reason
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -121,6 +158,25 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
       await loadCurrent()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function startWorkflow(workflow: NexusWorkflowSummaryItem) {
+    if (startingWorkflow !== undefined) return
+    setStartingWorkflow(workflow.name)
+    setWorkflowStartError(undefined)
+    try {
+      const topic = wfTopic.trim() || workflow.title || workflow.name
+      const result = await runWorkflowByName(workflow.name, { topic }, fetcher)
+      if (result?.status !== 'accepted' || typeof result.run_id !== 'string' || !result.run_id) {
+        throw new Error(result?.error || t('orch.wfStartFailed'))
+      }
+      const run = { ...result, name: result.name || workflow.name, status: 'pending' }
+      setSubmittedRuns(previous => [run, ...previous.filter(item => item.run_id !== run.run_id)])
+    } catch (error) {
+      setWorkflowStartError(error instanceof Error ? error.message : t('orch.wfStartFailed'))
+    } finally {
+      setStartingWorkflow(undefined)
     }
   }
 
@@ -399,10 +455,8 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
                   <button
                     type="button"
                     className={clsx(css.btn, css.btnPrimary)}
-                    onClick={() => {
-                      const topic = wfTopic.trim() || wf.title || wf.name
-                      void runWorkflowByName(wf.name, { topic }, fetcher).then(() => loadCurrent())
-                    }}
+                    disabled={startingWorkflow !== undefined}
+                    onClick={() => { void startWorkflow(wf) }}
                   >
                     {t('orch.wfRunBtn')}
                   </button>
@@ -411,27 +465,13 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
             ))
           )}
 
-          {workflowRuns.length > 0 && (
+          {workflowStartError && <p role="alert" className={css.meta}>{workflowStartError}</p>}
+          {visibleWorkflowRuns.length > 0 && (
             <>
               <div className={css.sectionHeading}>{t('orch.runsTitle')}</div>
-              {workflowRuns.slice(0, 6).map(run => (
-                <article key={run.run_id} className={css.card}>
-                  <div className={css.cardHeaderRow}>
-                    <span className={css.cardTitle}>{run.workflow || run.run_id}</span>
-                    <span className={css.tag}>{run.status ?? 'running'}</span>
-                  </div>
-                  {run.status === 'running' && (
-                    <div className={css.cardActions}>
-                      <button
-                        type="button"
-                        className={css.btn}
-                        onClick={() => { void stopWorkflowRun(run.run_id, fetcher).then(() => loadCurrent()) }}
-                      >
-                        {t('orch.wfStopBtn')}
-                      </button>
-                    </div>
-                  )}
-                </article>
+              {visibleWorkflowRuns.map(run => (
+                <WorkflowRunCard key={run.run_id} run={run} fetcher={fetcher} t={t}
+                  onFinished={updateWorkflowRun} />
               ))}
             </>
           )}

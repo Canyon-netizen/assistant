@@ -87,8 +87,9 @@ def _resolve_default_db() -> str:
     return os.environ.get("PAPERS_DB") or str(data_path("papers.db"))
 
 
-def connect(db_path: Optional[str] = None, ensure_schema: bool = True) -> sqlite3.Connection:
-    """连接论文库（自动建表）。
+def connect(db_path: Optional[str] = None, ensure_schema: bool = True, *,
+            require_existing: bool = False) -> sqlite3.Connection:
+    """连接论文库。require_existing=True 时禁止创建新库文件。
 
     ⚠ 一定带 `PRAGMA busy_timeout`：真库实测是 **WAL**（`journal_mode=wal`），
     ⚖ 所以**读者不会被写者挡住**；但**写 vs 写照样互斥**，
@@ -100,6 +101,8 @@ def connect(db_path: Optional[str] = None, ensure_schema: bool = True) -> sqlite
     用 `(realpath, st_ino, schema_ver)` 缓存跳过重复 `executescript(schema.sql)`。
     """
     resolved = _resolve_default_db() if db_path is None else str(db_path)
+    if require_existing:
+        resolved = Path(resolved).resolve().as_uri() + "?mode=rw"
     is_special = resolved == ":memory:" or resolved.startswith("file:")
     pre_key: Optional[Tuple[str, int, int]] = None
     schema_ver = _schema_ver()
@@ -112,7 +115,7 @@ def connect(db_path: Optional[str] = None, ensure_schema: bool = True) -> sqlite
         except OSError:
             pre_key = None
 
-    conn = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0)
+    conn = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0, uri=require_existing)
     try:
         conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
         conn.execute("PRAGMA foreign_keys = ON")

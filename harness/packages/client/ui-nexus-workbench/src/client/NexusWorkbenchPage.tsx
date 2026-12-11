@@ -289,8 +289,9 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
         const cached = await fetchPaperZhCache(ids, fetcher)
           .catch((): NexusPaperZhCacheResponse => ({ translations: {} }))
         if (requestId !== paperRequestId.current) return
-        if (Object.keys(cached.translations).length > 0) {
-          setZhById(prev => ({ ...prev, ...cached.translations }))
+        const translations = cached?.translations
+        if (translations && Object.keys(translations).length > 0) {
+          setZhById(prev => ({ ...prev, ...translations }))
         }
       }
     } catch {
@@ -529,7 +530,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
       ? t('status.mcpConnecting')
       : t('status.mcpUnavailable')
   const bjWindow = getBeijingWindowInfo()
-  const indexedFulltext = paperStats?.body_grades?.body ?? paperStats?.with_fulltext ?? 0
+  const indexedFulltext = paperStats?.body_grades?.body
   const statsUnavailable = paperStats === null || paperStats?.degraded === true
   const alertResponse = alertLoad?.kind === 'loaded' ? alertLoad.response : undefined
   const alertsLoading = alertLoad?.kind === 'loading'
@@ -601,7 +602,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
             </span>
           ) : paperStats && (
             <span className={css.meta}>
-              {t('papers.stats', {
+              {t(typeof indexedFulltext === 'number' ? 'papers.stats' : 'papers.statsWithoutBodyCount', {
                 papers: String(paperStats.papers),
                 chunks: String(paperStats.chunks),
                 fulltext: String(indexedFulltext),
@@ -735,7 +736,8 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
             </div>
 
             {papersSub === 'library' && (
-              <PaperLibraryFilters filters={paperFilters} facets={paperFacets} onChange={applyPaperFilters} t={t} />
+              <PaperLibraryFilters filters={paperFilters} facets={paperFacets} countsPending={papersLoading}
+                onChange={applyPaperFilters} t={t} />
             )}
             {papersSub === 'library' && papersLoading && <p role="status">{t('papers.loading')}</p>}
             {papersSub === 'library' && papersFailed && (

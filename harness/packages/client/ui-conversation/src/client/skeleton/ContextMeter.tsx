@@ -1,6 +1,6 @@
 /** Composer context-occupancy meter: a ring and percentage below the card fed by the
- * `contextPressure` projection, with a click-open panel of the heuristic
- * `contextBreakdown` composition (system prompt, tools, conversation).
+ * `contextPressure` projection. The panel shows the same occupancy in its bar
+ * and lists the heuristic `contextBreakdown` composition below it.
  * Renders nothing until a provider reports both pressure and a route
  * capacity. */
 
@@ -24,11 +24,11 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
  */
 const READING_SLOT = '\u0000'
 
-/** Panel legend rows, in bar-segment order; each color class carries the shared swatch/segment tint. */
+/** Rows in the local estimate. */
 const ROWS = [
-  { key: 'systemTokens', label: 'context.system', color: css.colorSystem },
-  { key: 'toolsTokens', label: 'context.tools', color: css.colorTools },
-  { key: 'messageTokens', label: 'context.messages', color: css.colorMessages },
+  { key: 'systemTokens', label: 'context.system' },
+  { key: 'toolsTokens', label: 'context.tools' },
+  { key: 'messageTokens', label: 'context.messages' },
 ] as const
 
 /**
@@ -82,18 +82,6 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
     .split(READING_SLOT)
     .map(part => part.trim())
 
-  // The bar's overall length follows the displayed occupancy; the heuristic
-  // breakdown only proportions its colored parts. A zero-width part is dropped
-  // instead of rendered: `.segment`'s min-width keeps a hairline part visible,
-  // which at 0% occupancy would draw a filled bar over an empty context.
-  const breakdownTotal = breakdown === undefined
-    ? 0
-    : breakdown.systemTokens + breakdown.toolsTokens + breakdown.messageTokens
-  const parts = breakdown === undefined || breakdownTotal === 0
-    ? [{ key: 'total', color: undefined, width: percent }]
-    : ROWS.map(row => ({ key: row.key, color: row.color, width: percent * breakdown[row.key] / breakdownTotal }))
-  const segments = parts.filter(part => part.width > 0)
-
   return (
     <span ref={rootRef} style={{ anchorName }} className={css.root}>
       <Tooltip label={t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open} portal>
@@ -140,14 +128,8 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
               {`~${formatTokens(context.usedTokens, t)} / ${formatTokens(context.contextWindow, t)}`}
             </span>
           </div>
-          <div className={css.bar}>
-            {segments.map(segment => (
-              <div
-                key={segment.key}
-                className={segment.color === undefined ? css.segment : `${css.segment} ${segment.color}`}
-                style={{ width: `${segment.width}%` }}
-              />
-            ))}
+          <div className={css.bar} aria-hidden>
+            {percent > 0 && <div className={css.segment} style={{ width: `${percent}%` }} />}
           </div>
           {breakdown !== undefined && (
             <>
@@ -155,10 +137,7 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
               <dl className={css.rows} aria-label={t('context.breakdownEstimate')}>
                 {ROWS.map(row => (
                   <div key={row.key} className={css.row}>
-                    <dt>
-                      <span className={`${css.swatch} ${row.color}`} aria-hidden />
-                      {t(row.label)}
-                    </dt>
+                    <dt>{t(row.label)}</dt>
                     <dd>{`~${formatTokens(breakdown[row.key], t)}`}</dd>
                   </div>
                 ))}

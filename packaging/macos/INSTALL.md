@@ -1,13 +1,6 @@
 # 安装与首次运行（macOS）
 
-本文针对**仓库里随源码一起提供的** `dist/Nexus.app`（commit `61aeff3` 起入库）。
-
-如果你只是想**从源码跑**，不用管本文：
-
-```bash
-python3 -m app.backend.server     # 后端，端口 7860
-python3 -m app.app                 # 桌面应用
-```
+使用发布页的 macOS DMG 安装 Nexus。源码运行步骤见 [安装指南](../../docs/user/installation.md#从源码启动工作台)。 [GitHub Releases](https://github.com/Canyon-netizen/assistant/releases)
 
 ---
 

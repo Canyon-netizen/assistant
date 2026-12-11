@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from app.backend.config import _safe_client_error
+from app.backend.config import _SAFE_CLIENT_ERROR_MESSAGES, _safe_client_error
 
 import asyncio
 import hashlib
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.runtime_relay_client import RelayBudgetLLMClient
+from workflows.history import WORKFLOW_RESTART_INTERRUPTED
 
 logger = logging.getLogger(__name__)
 _WORKFLOW_LLM: ContextVar[RelayBudgetLLMClient | None] = ContextVar("workflow_llm", default=None)
@@ -312,6 +313,19 @@ def _is_degradable(obj: Any) -> bool:
     return isinstance(obj, _DegradableLLM)
 
 
+def _workflow_run_flags(body: Dict[str, Any]) -> tuple[bool, bool, bool]:
+    background = bool(body.get("async"))
+    interactive_human = body.get("interactive_human", False)
+    auto_approve = body.get("auto_approve", False)
+    if not isinstance(interactive_human, bool):
+        raise ValueError("interactive_human 须为布尔值")
+    if not isinstance(auto_approve, bool):
+        raise ValueError("auto_approve 须为布尔值")
+    if interactive_human and (not background or auto_approve):
+        raise ValueError("人工确认须用异步运行，且不能同时自动同意")
+    return background, interactive_human, auto_approve
+
+
 def _on_human_step(step_id: str, payload: Dict[str, Any]) -> bool:
     """human 步骤的确认回调。
 
@@ -394,7 +408,31 @@ _RUN_T0: Dict[str, float] = {}
 _RUN_TASK_T0: Dict[str, float] = {}
 
 
-def _publish_error(run_id: str, err: BaseException, history_status=None) -> None:
+_WORKFLOW_EXECUTION_FAILED = "请求处理失败，请稍后重试"
+_WORKFLOW_INVALID_YAML = "工作流模板无法读取。请检查 YAML 格式。"
+_PUBLIC_WORKFLOW_ERRORS = (
+    _WORKFLOW_EXECUTION_FAILED,
+    _WORKFLOW_INVALID_YAML,
+    WORKFLOW_RESTART_INTERRUPTED,
+    *_SAFE_CLIENT_ERROR_MESSAGES,
+)
+
+
+def _workflow_execution_error(exc: Exception) -> str:
+    from yaml import YAMLError
+
+    _safe_client_error(exc)
+    return _WORKFLOW_INVALID_YAML if isinstance(exc, YAMLError) else _WORKFLOW_EXECUTION_FAILED
+
+
+def _public_workflow_run(run: dict) -> dict:
+    error = run.get("error")
+    if error and error not in _PUBLIC_WORKFLOW_ERRORS:
+        return {**run, "error": _WORKFLOW_EXECUTION_FAILED}
+    return run
+
+
+def _publish_error(run_id: str, error: str, history_status=None) -> None:
     """后台 run 崩了，把原因写进状态表 —— 不然前端会永远轮询到 `running`。
 
     ⚠ 绝对不能静默：那个 `asyncio.create_task` 的异常不会传到任何人，
@@ -411,7 +449,7 @@ def _publish_error(run_id: str, err: BaseException, history_status=None) -> None
             "elapsed_ms": int((time.time() - _RUN_TASK_T0.get(
                 run_id, _RUN_T0.get(run_id, time.time()))) * 1000),
             "steps": previous.get("steps", []),
-            "error": "%s: %s" % (type(err).__name__, err),
+            "error": error,
             "history_status": history_status or previous.get("history_status", {}),
         }
     except Exception as e:  # noqa: BLE001
@@ -538,7 +576,9 @@ def register_workflow_routes(app) -> None:
         params = body.get("params")
         from fastapi import HTTPException
         from app.backend.budget_relay_api import parse_budget_policy
-        from workflows.history import RunHistory, RunRecord, RunConflict, validate_run_id
+        from workflows.history import (
+            RunConflict, RunHistory, RunRecord, history_unavailable_reason, validate_run_id,
+        )
         from workflows.control import register_run, release_run
         role = body.get("role")
         if "role" in body and role not in ("orchestrator", "sut"):
@@ -557,11 +597,10 @@ def register_workflow_routes(app) -> None:
         capture_values = body.get("capture_values", False)
         if not isinstance(capture_values, bool):
             raise HTTPException(422, "capture_values 须为布尔值")
-        interactive_human = body.get("interactive_human", False)
-        if not isinstance(interactive_human, bool):
-            raise HTTPException(422, "interactive_human 须为布尔值")
-        if interactive_human and (not bool(body.get("async")) or bool(body.get("auto_approve"))):
-            raise HTTPException(422, "人工确认须用异步运行，且不能同时自动同意")
+        try:
+            background, interactive_human, auto_approve = _workflow_run_flags(body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         value_options = {"capture_values": True} if capture_values else {}
         try:
             run_id = validate_run_id(body.get("run_id") or uuid.uuid4().hex)
@@ -584,7 +623,7 @@ def register_workflow_routes(app) -> None:
             except KeyError:
                 pass
             except (OSError, sqlite3.Error) as exc:
-                raise HTTPException(503, _safe_client_error(exc)) from exc
+                raise HTTPException(503, history_unavailable_reason(exc)) from exc
             else:
                 try:
                     return task_workflows.receipt(previous, body['task_id'], task_digest)
@@ -592,8 +631,6 @@ def register_workflow_routes(app) -> None:
                     raise HTTPException(409, _safe_client_error(exc)) from exc
         if run_id in _RUN_PROGRESS:
             raise HTTPException(409, "运行 ID 已存在，请使用新的运行 ID")
-        # 显式要求自动通过 human 步骤时才放行；默认拒绝（理由见 _on_human_step）。
-        auto_approve = bool(body.get("auto_approve"))
         # 找到模板 YAML 路径
         try:
             custom_path = _definition_store().execution_path(name)
@@ -635,14 +672,18 @@ def register_workflow_routes(app) -> None:
         except ParameterError as exc:
             raise HTTPException(422, {"message": "工作流参数无效", "errors": exc.errors}) from exc
 
+        from workflows.research_context import ResearchContextTooLarge
+
         task_context = None
         if task_digest:
             try:
                 task_context = await asyncio.to_thread(task_workflows.context, body['task_id'])
             except KeyError as exc:
                 raise HTTPException(404, '科研任务不存在') from exc
+            except ResearchContextTooLarge as exc:
+                raise HTTPException(503, str(exc)) from exc
             except (OSError, sqlite3.Error, TaskSourceError) as exc:
-                raise HTTPException(503, _safe_client_error(exc)) from exc
+                raise HTTPException(503, "无法读取关联任务的来源或批准时方案。本次运行未开始。") from exc
 
         from workflows.report_materials import selected
         try:
@@ -678,13 +719,13 @@ def register_workflow_routes(app) -> None:
                     except RunConflict as mismatch:
                         raise HTTPException(409, _safe_client_error(mismatch)) from mismatch
                     except (OSError, sqlite3.Error, KeyError) as unreadable:
-                        raise HTTPException(503, _safe_client_error(unreadable)) from unreadable
+                        raise HTTPException(503, history_unavailable_reason(unreadable)) from unreadable
                 raise HTTPException(409, _safe_client_error(exc)) from exc
             except (OSError, sqlite3.Error) as exc:
+                reason = history_unavailable_reason(exc)
                 if task_context:
-                    raise HTTPException(503, _safe_client_error(exc)) from exc
-                recorder = RunRecord.unavailable(run_id, name,
-                    _safe_client_error(exc))
+                    raise HTTPException(503, reason) from exc
+                recorder = RunRecord.unavailable(run_id, name, reason)
             try:
                 run_control = register_run(run_id, interactive_human=True) if interactive_human else register_run(run_id)
             except ValueError as exc:
@@ -721,7 +762,7 @@ def register_workflow_routes(app) -> None:
             # ⚠ **默认仍是同步**：改默认会破坏现有调用方
             #   （chat.py 的 workflow 分支、workflow-client.js 的旧路径、
             #   大量测试）。这是**新增能力**不是替换。
-            if bool(body.get("async")):
+            if background:
                 # ⚠ 绝不能用裸的同步函数：那样又回到「阻塞事件循环」。
                 async def _后台():
                     try:
@@ -737,8 +778,9 @@ def register_workflow_routes(app) -> None:
                         recorder.update(run)
                         _publish_progress(run_id, run)
                     except Exception as _bg_err:  # noqa: BLE001
-                        recorder.update(error=f"{type(_bg_err).__name__}: {_bg_err}")
-                        _publish_error(run_id, _bg_err, recorder.status)
+                        error = _workflow_execution_error(_bg_err)
+                        recorder.update(error=error)
+                        _publish_error(run_id, error, recorder.status)
                     finally:
                         release_run(run_control)
                         _RUN_TASK_T0.pop(run_id, None)
@@ -812,12 +854,11 @@ def register_workflow_routes(app) -> None:
         except Exception as e:
             if "run_control" in locals():
                 release_run(run_control)
+            error = _workflow_execution_error(e)
             if "recorder" in locals():
-                recorder.update(error=_safe_client_error(e))
-            _publish_error(run_id, e)
-            return {"status": "error",
-                    "run_id": run_id,
-                    "error": _safe_client_error(e)}
+                recorder.update(error=error)
+            _publish_error(run_id, error)
+            return {"status": "error", "run_id": run_id, "error": error}
 
     @app.get("/api/workflows/output")
     async def read_workflow_output(path: str = ""):
@@ -910,10 +951,11 @@ def register_workflow_routes(app) -> None:
     @app.get("/api/workflows/runs")
     def workflow_runs(name: Optional[str] = None, status: Optional[str] = None, limit: int = 50, offset: int = 0):
         from fastapi import HTTPException
-        from workflows.history import RunHistory
+        from workflows.history import RunHistory, history_unavailable_reason
         try:
             store = RunHistory()
             data = store.list(name=name, status=status, limit=limit, offset=offset)
+            data["runs"] = [_public_workflow_run(run) for run in data["runs"]]
             try:
                 legacy, truncated = store.legacy_artifacts()
                 legacy_status = {"state": "ok", "reason": ""}
@@ -925,7 +967,7 @@ def register_workflow_routes(app) -> None:
         except ValueError as exc:
             raise HTTPException(422, _safe_client_error(exc)) from exc
         except (OSError, sqlite3.Error) as exc:
-            raise HTTPException(503, _safe_client_error(exc)) from exc
+            raise HTTPException(503, history_unavailable_reason(exc)) from exc
 
     @app.get("/api/workflows/runs/{run_id}")
     async def workflow_run_status(run_id: str):
@@ -943,22 +985,24 @@ def register_workflow_routes(app) -> None:
         """
         snap = _RUN_PROGRESS.get(run_id)
         if snap is None:
-            from workflows.history import RunHistory
+            from workflows.history import RunHistory, history_unavailable_reason
             try:
                 snap = await asyncio.to_thread(RunHistory().get, run_id)
             except KeyError:
                 return {"status": "unknown", "run_id": run_id, "reason": "没有这条运行记录"}
             except (OSError, sqlite3.Error) as exc:
                 return {"status": "unavailable", "run_id": run_id,
-                        "reason": _safe_client_error(exc)}
+                        "reason": history_unavailable_reason(exc)}
         # ⚠ 返回**拷贝**：调用方拿到的是快照，
         #   而引擎线程还在往同一个对象上写。
         from workflows.control import control_snapshot
         live = control_snapshot(run_id)
-        result = json.loads(json.dumps(snap))
+        result = _public_workflow_run(json.loads(json.dumps(snap)))
         if live and not live["finished"]:
             result.update(stop_requested=live["stop_requested"], current_step=live["current_step"])
             result["approval"] = live["approval"]
+            if live["current_step"] and result["status"] == "pending":
+                result["status"] = "running"
             for step in result.get("steps", []):
                 if step["id"] == live["current_step"] and step["status"] == "pending":
                     step["status"] = "running"
@@ -1045,6 +1089,7 @@ def register_workflow_routes(app) -> None:
         """确认一份挂起的工作流计划并执行。
 
         body = {"plan_id": "...", "overrides": {"max_results": 3}}
+        如需人工步骤交互确认，可同时传 async=True、interactive_human=True。
 
         为什么需要这个端点：自动路由在低置信度时会把计划**挂起**
         （`workflows/compose.py::hold_plan`），发 workflow_hold 事件，
@@ -1057,19 +1102,31 @@ def register_workflow_routes(app) -> None:
         """
         body = body or {}
         plan_id = str(body.get("plan_id") or "").strip()
-        overrides = body.get("overrides") or {}
+        overrides = body.get("overrides")
+        if overrides is None:
+            overrides = {}
         if not plan_id:
             return {"status": "error", "error": "plan_id 不能为空"}
         if not isinstance(overrides, dict):
             return {"status": "error", "error": "overrides 必须是对象"}
 
         try:
-            from workflows.compose import confirm_plan
-        except Exception as e:
-            return {"status": "error",
-                    "error": _safe_client_error(e)}
+            from workflows.compose import PlanRunConflict, confirm_plan
+            from workflows.history import validate_run_id
+        except Exception as exc:
+            return {"status": "error", "error": _safe_client_error(exc)}
 
-        plan = confirm_plan(plan_id, overrides)
+        requested_run_id = body.get("run_id")
+        try:
+            background, interactive_human, auto_approve = _workflow_run_flags(body)
+            if requested_run_id is not None:
+                validate_run_id(requested_run_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
+        try:
+            plan = confirm_plan(plan_id, overrides, run_id=requested_run_id)
+        except PlanRunConflict as exc:
+            return {"status": "error", "error": str(exc)}
         if plan is None:
             return {"status": "error",
                     "error": "计划不存在或已过期（10 分钟内需确认）",
@@ -1078,15 +1135,16 @@ def register_workflow_routes(app) -> None:
         if not name:
             return {"status": "error", "error": "计划里没有模板名"}
 
-        run_id = str(body.get("run_id") or f"run-{int(time.time() * 1000)}")
+        run_id = plan.get("run_id") or requested_run_id or uuid.uuid4().hex
         # 复用 run 端点而不是自己再实现一遍引擎调用 ——
         # 模板路径解析、human 步骤策略、逐步状态汇总都在那边，
         # 复制一份迟早会和原端点漂移。
         result = await run_workflow_endpoint(name, {
             "params": plan.get("params") or {},
             "run_id": run_id,
-            "auto_approve": bool(body.get("auto_approve")),
-            "async": bool(body.get("async")),
+            "auto_approve": auto_approve,
+            "async": background,
+            "interactive_human": interactive_human,
         })
         if isinstance(result, dict):
             result.setdefault("confirmed_from", plan_id)
