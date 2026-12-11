@@ -54,7 +54,9 @@ it.each(['stable', 'develop', 'nightly'] as const)('accepts a %s prerelease in a
   expect(config.publish).toBeNull()
 })
 
-it.each([['win32', 'x64'], ['darwin', 'arm64']] as const)('publishes the Nexus product version on %s', (platform, arch) => {
+it.each([
+  ['win32', 'x64', undefined], ['darwin', 'x64', undefined], ['darwin', 'arm64', '15.0'],
+] as const)('configures the Nexus release for %s %s', (platform, arch, minimumSystemVersion) => {
   const env = {
     DSH_DESKTOP_APP_ID: 'dev.assistant.research',
     DSH_DESKTOP_UNSIGNED: '1',
@@ -65,9 +67,12 @@ it.each([['win32', 'x64'], ['darwin', 'arm64']] as const)('publishes the Nexus p
   expect(config.extraMetadata).toMatchObject({ version: '2.2.0' })
   expect(config.extraMetadata).not.toHaveProperty('dshMandatoryUpdatePolicy')
   expect(config.extraResources).toContainEqual({ from: '/out/Nexus', to: 'nexus-backend' })
-  expect(createElectronBuilderConfig({ ...env, NEXUS_RELEASE_VERSION: undefined,
+  expect(config.mac.minimumSystemVersion).toBe(minimumSystemVersion)
+  const development = createElectronBuilderConfig({ ...env, NEXUS_RELEASE_VERSION: undefined,
     DSH_DESKTOP_AUTO_UPDATE_ENV: 'production', DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN: 'https://policy.example.com',
-  }, platform, arch).extraMetadata).not.toHaveProperty('version')
+  }, platform, arch)
+  expect(development.extraMetadata).not.toHaveProperty('version')
+  expect(development.mac).not.toHaveProperty('minimumSystemVersion')
   expect(() => createElectronBuilderConfig({ ...env, DSH_DESKTOP_UNSIGNED: '0' }, platform, arch)).toThrow('requires an unsigned build')
   expect(() => createElectronBuilderConfig({ ...env, NEXUS_BACKEND_BUNDLE_DIR: undefined }, platform, arch)).toThrow('NEXUS_BACKEND_BUNDLE_DIR')
 })
