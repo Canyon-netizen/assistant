@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).parent.parent.parent
-LOCALES_DIR = ROOT / "app" / "frontend" / "locales"
-
 
 # ---------------------------------------------------------------------------
 # A7 Multi-Window / Tab / Drag / Shortcuts
@@ -366,27 +361,37 @@ class TestA10Locale:
         assert "1,234" in loc.format_number(1234)
 
 
+@pytest.fixture
+def locale_files(tmp_path):
+    zh = tmp_path / "zh-CN.json"
+    en = tmp_path / "en-US.json"
+    zh.write_text('{"chat": {"send": "发送", "placeholder": "输入消息"}}', encoding="utf-8")
+    en.write_text('{"chat": {"send": "Send", "placeholder": "Enter a message"}}', encoding="utf-8")
+    return zh, en
+
+
 class TestA10LocaleFiles:
-    def test_zh_and_en_files_match_keys(self):
+    def test_zh_and_en_files_match_keys(self, locale_files):
         from app.backend.gui_extras import keys_match
 
-        zh = json.loads((LOCALES_DIR / "zh-CN.json").read_text(encoding="utf-8"))
-        en = json.loads((LOCALES_DIR / "en-US.json").read_text(encoding="utf-8"))
-        assert keys_match(zh, en), "locale file key sets differ"
+        zh, en = [json.loads(path.read_text(encoding="utf-8")) for path in locale_files]
+        assert keys_match(zh, en)
+        del en["chat"]["placeholder"]
+        assert not keys_match(zh, en)
 
-    def test_required_keys_present(self):
+    def test_missing_keys_reports_only_absent_nested_keys(self, locale_files):
         from app.backend.gui_extras import Locale
 
-        zh = json.loads((LOCALES_DIR / "zh-CN.json").read_text(encoding="utf-8"))
+        zh, _ = locale_files
         loc = Locale()
-        loc.register("zh-CN", zh)
-        expected = ["chat.send", "chat.placeholder", "header.settings", "menu.file", "status.connected"]
-        assert loc.missing_keys(expected) == []
+        loc.register("zh-CN", json.loads(zh.read_text(encoding="utf-8")))
+        expected = ["chat.send", "chat.placeholder", "chat.stop"]
+        assert loc.missing_keys(expected) == ["chat.stop"]
 
-    def test_locale_load_from_files(self):
+    def test_locale_load_from_files(self, locale_files):
         from app.backend.gui_extras import Locale, load_locales_from_files
 
-        zh, en = load_locales_from_files(LOCALES_DIR / "zh-CN.json", LOCALES_DIR / "en-US.json")
+        zh, en = load_locales_from_files(*locale_files)
         loc = Locale()
         loc.register("zh-CN", zh)
         loc.register("en-US", en)

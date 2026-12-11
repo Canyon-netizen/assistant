@@ -55,6 +55,8 @@ describe.skipIf(MODE === 'record')('web e2e: native and Client locale preference
   it('uses OS languages without saving them, then shares an explicit choice across reloads', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-desktop-locale'))
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.getByRole('button', { name: '发送消息', exact: true }).waitFor()
+    await page.locator('[data-composer-placeholder]').filter({ hasText: '选择一个工作区开始' }).waitFor()
     await openSettings(page, 'zh')
     const zhDialog = page.getByRole('dialog', { name: '设置', exact: true })
     await zhDialog.getByRole('button', { name: '中文', exact: true }).waitFor()
@@ -85,6 +87,8 @@ describe.skipIf(MODE === 'record')('web e2e: native and Client locale preference
     reported.length = 0
     await page.reload({ waitUntil: 'load' })
     acknowledgeReloadConnectionLoss(tripwire, warningsBefore)
+    await page.getByRole('button', { name: 'Send message', exact: true }).waitFor()
+    await page.locator('[data-composer-placeholder]').filter({ hasText: 'Choose a workspace to start' }).waitFor()
     await openSettings(page, 'en')
     await enDialog.getByRole('button', { name: 'English', exact: true }).waitFor()
     await expect.poll(() => reported).toEqual(['en'])
