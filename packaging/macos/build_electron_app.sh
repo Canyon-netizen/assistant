@@ -4,7 +4,7 @@ set -euo pipefail
 # Unified macOS Electron Nexus.app + DMG packager:
 # 1. Builds headless PyInstaller backend bundle (dist/Nexus)
 # 2. Packages Electron Nexus.app embedding dist/Nexus under Contents/Resources/nexus-backend
-# 3. Copies Nexus.app and Nexus-<version>-mac-arm64.dmg into dist/ and verifies DMG integrity.
+# 3. Verifies DMG integrity before placing Nexus.app and the verified DMG in dist/.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -53,7 +53,6 @@ else
   pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned
 fi
 
-echo "[3/4] Collecting dist/${APP_NAME}.app and dist/${DMG_NAME}..."
 OUT_DIR="${REPO_ROOT}/harness/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts"
 BUILT_APP="${OUT_DIR}/mac-arm64/${APP_NAME}.app"
 BUILT_DMG="${OUT_DIR}/${DMG_NAME}"
@@ -68,11 +67,17 @@ if [ "${BUILT_VERSION}" != "${VERSION}" ]; then
   exit 1
 fi
 
-cd "${REPO_ROOT}"
-rm -rf "dist/${APP_NAME}.app" "dist/${DMG_NAME}"
-cp -R "${BUILT_APP}" "dist/${APP_NAME}.app"
-cp "${BUILT_DMG}" "dist/${DMG_NAME}"
+echo "[3/4] Verifying DMG..."
+hdiutil verify "${BUILT_DMG}"
 
-echo "[4/4] Verifying DMG..."
-hdiutil verify "dist/${DMG_NAME}"
+echo "[4/4] Collecting dist/${APP_NAME}.app and dist/${DMG_NAME}..."
+cd "${REPO_ROOT}"
+rm -rf "dist/${APP_NAME}.app"
+cp -R "${BUILT_APP}" "dist/${APP_NAME}.app"
+
+# Stage the verified image in dist so an interrupted copy cannot appear as a DMG.
+STAGED_DMG="$(mktemp "dist/.${DMG_NAME}.XXXXXX")"
+trap 'rm -f "${STAGED_DMG}"' EXIT
+cp -p "${BUILT_DMG}" "${STAGED_DMG}"
+mv -f "${STAGED_DMG}" "dist/${DMG_NAME}"
 shasum -a 256 "dist/${DMG_NAME}"

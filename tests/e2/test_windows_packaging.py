@@ -131,9 +131,11 @@ def test_release_workflow_builds_and_collects_installers():
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
     steps_by_name = {step.get("name"): step for step in steps}
 
-    macos = steps_by_name["Build (macOS)"]["run"]
-    assert "bash packaging/macos/build_electron_app.sh" in macos
-    assert 'tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz"' in macos
+    macos = steps_by_name["Build (macOS)"]
+    macos_upload = steps_by_name["Collect verified macOS installer"]
+    assert macos_upload["if"] == f"matrix.platform == 'macos' && steps.{macos['id']}.outcome == 'success'"
+    assert macos_upload["with"]["path"] == "${{ steps." + macos["id"] + ".outputs.dmg }}"
+    assert macos_upload["with"]["if-no-files-found"] == "error"
 
     windows_native = steps_by_name["Build (Windows Electron)"]
     assert r"& packaging\windows\build_electron_app.ps1 -Version" in windows_native["run"]
@@ -160,9 +162,9 @@ def test_release_workflow_builds_and_collects_installers():
     assert "$LASTEXITCODE -ne 0" in windows[positions[-2]:positions[-1]]
 
     upload = steps_by_name["Collect artifacts"]
-    assert "!cancelled()" in upload["if"]
+    assert upload["if"] == "${{ !cancelled() && matrix.platform != 'macos' }}"
     assert set(upload["with"]["path"].split()) >= {
-        "dist/*.dmg", "dist/*.exe", "dist/*.msi", "dist/*.AppImage", "dist/*.tar.gz", "dist/*.zip",
+        "dist/*.exe", "dist/*.msi", "dist/*.AppImage", "dist/*.tar.gz", "dist/*.zip",
     }
 
 
@@ -513,7 +515,7 @@ class TestDistDirConsistency:
     而另外两处指向仓库根：
       · `app.iss:26`  `OutputDir=..\\..\\dist`
       · `app.iss:57`  `Source: "..\\..\\dist\\Assistant\\*.*"`
-    `release.yml` 收集产物用的也是 `path: dist/*.dmg / dist/*.exe / …`。
+    `release.yml` 收集产物用的也是 `path: dist/*.exe / dist/*.msi / …`。
     于是产物落在 `packaging\\windows\\dist` 时 **CI 根本收不到**，
     app.iss 也会去一个不存在的目录里找构建。
 

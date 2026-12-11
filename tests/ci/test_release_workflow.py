@@ -18,6 +18,8 @@
 # 所以这里把「必须真的构建 + 真的挂产物」钉成断言。
 """Release 流水线必须真的构建并真的挂产物，不能是只建空 Release 的空壳。"""
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -81,6 +83,70 @@ def test_release必须无条件执行(doc):
     assert rel is not None, "没有 release job"
     assert str(rel.get("if", "")).strip() == "always()", \
         "release job 缺 if: always() —— 任一平台失败会连累全部产物"
+
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX shell and executable stubs")
+@pytest.mark.parametrize("verify_exit", [0, 42])
+def test_macos_release_only_collects_verified_dmg(doc, tmp_path, monkeypatch, verify_exit):
+    artifact = tmp_path / "dist/Nexus-2.2.0-mac-arm64.dmg"
+    github_output = tmp_path / "github-output"
+    build = tmp_path / "packaging/macos/build_electron_app.sh"
+    build.parent.mkdir(parents=True)
+    build_source = (ROOT / "packaging/macos/build_electron_app.sh").read_text()
+    build.write_text(build_source.replace("/usr/libexec/PlistBuddy", "PlistBuddy"))
+    (tmp_path / "harness").mkdir()
+
+    electron_output = "apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts"
+    package = f"""if [ "$1" != "install" ]; then
+    mkdir -p "{electron_output}/mac-arm64/Nexus.app/Contents"
+    printf 'candidate DMG' > "{electron_output}/$NEXUS_RELEASE_ARTIFACT_NAME"
+fi"""
+    commands = {
+        "bin/PlistBuddy": """case "$2" in
+    'Print :CFBundleName') echo Nexus ;;
+    'Print :CFBundleShortVersionString') echo 2.2.0 ;;
+    *) exit 2 ;;
+esac""",
+        "bin/python": "exit 0",
+        ".venv/bin/pip": "exit 0",
+        ".venv/bin/python": """if [ "$1" = "-m" ]; then
+    mkdir -p dist/Nexus dist/Nexus.app
+    touch dist/Nexus/Nexus
+    chmod +x dist/Nexus/Nexus
+fi""",
+        "bin/pnpm": package,
+        "bin/node": package,
+        "bin/hdiutil": 'test "$1" = verify; test -f "$2"; exit "$MOCK_DMG_VERIFY_EXIT"',
+    }
+    for name, body in commands.items():
+        command = tmp_path / name
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text(f"#!/bin/sh\nset -eu\n{body}\n")
+        command.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("MOCK_DMG_VERIFY_EXIT", str(verify_exit))
+    monkeypatch.setenv("INPUT_TAG", "v2.2.0")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    steps = doc["jobs"]["build"]["steps"]
+    run = next(step["run"] for step in steps if step.get("name") == "Build (macOS)")
+    result = subprocess.run(
+        ["bash", "-c", run.replace("/usr/libexec/PlistBuddy", "PlistBuddy")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+    assert result.returncode == verify_exit, result.stdout + result.stderr
+    assert not list((tmp_path / "dist").glob("*.tar.gz"))
+    if verify_exit:
+        assert not artifact.exists()
+        assert not github_output.exists()
+    else:
+        assert artifact.read_text() == "candidate DMG"
+        assert github_output.read_text() == f"dmg={artifact.relative_to(tmp_path).as_posix()}\n"
 
 
 def test_release真的挂了产物(doc):
