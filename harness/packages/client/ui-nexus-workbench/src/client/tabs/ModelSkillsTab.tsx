@@ -12,6 +12,7 @@ import {
   loadFeatureModules,
   loadModelScopeTasks,
   loadOllamaModels,
+  loadOllamaPullSuggestions,
   loadOllamaPulls,
   loadResearchSkills,
   pullOllamaModel,
@@ -22,6 +23,7 @@ import {
   type ModelScopeEntry,
   type ModelScopeStatus,
   type ModelTask,
+  type OllamaPullSuggestions,
   type OllamaStatus,
   type ResearchSkill,
 } from '../model-api.ts'
@@ -104,6 +106,45 @@ function TaskList({ tasks, busy, onCancel, t }: {
   )
 }
 
+function OllamaSuggestions({ fetcher, t, onSelect, pullBusy }: Props & {
+  readonly onSelect: (model: string) => void
+  readonly pullBusy: boolean
+}) {
+  const { run, busy, error } = useModelRequest()
+  const [suggestions, setSuggestions] = useState<OllamaPullSuggestions | null>(null)
+  const load = useCallback(async (signal: AbortSignal) => {
+    const result = await loadOllamaPullSuggestions(fetcher, signal)
+    if (!signal.aborted) setSuggestions(result)
+  }, [fetcher])
+
+  useEffect(() => { void run(load) }, [run, load])
+
+  return (
+    <article className={css.card}>
+      <h3 className={css.cardTitle}>{t('models.ollama.suggestions')}</h3>
+      {busy && <p className={css.meta} role="status">{t('models.loading')}</p>}
+      {error && (
+        <div className={css.cardActions}>
+          <span className={css.meta} role="alert">{t('models.ollama.suggestionsUnavailable')}</span>
+          <button className={css.btn} type="button" onClick={() => { void run(load) }}>{t('models.ollama.suggestionsRetry')}</button>
+        </div>
+      )}
+      {suggestions?.ramBudgetGb != null && <div className={css.meta}>{t('models.ollama.ramBudget', { size: String(suggestions.ramBudgetGb) })}</div>}
+      {suggestions?.unifiedMemoryNote && <div className={css.meta}>{suggestions.unifiedMemoryNote}</div>}
+      {suggestions?.models.length === 0 && <p className={css.meta}>{t('models.ollama.suggestionsEmpty')}</p>}
+      {suggestions?.models.map(model => (
+        <div key={model.tag} className={css.badgeRow}>
+          <button className={css.btn} type="button" disabled={pullBusy} aria-label={t('models.ollama.suggestionSelect', { model: model.tag })} onClick={() => onSelect(model.tag)}>{model.tag}</button>
+          <span className={clsx(css.pill, model.fit === 'fits' && css.pillOk, model.fit === 'overBudget' && css.pillWarn)}>
+            {t(`models.ollama.fit.${model.fit}`)}
+          </span>
+          {model.estimatedRamGb !== null && <span className={css.meta}>{t('models.ollama.ramEstimate', { size: String(model.estimatedRamGb) })}</span>}
+        </div>
+      ))}
+    </article>
+  )
+}
+
 function OllamaPane({ fetcher, t }: Props) {
   const { run, busy, error } = useModelRequest()
   const [models, setModels] = useState<readonly string[] | null>(null)
@@ -151,6 +192,7 @@ function OllamaPane({ fetcher, t }: Props) {
         </form>
       </article>
       <OperationStatus busy={busy} error={error} t={t} />
+      <OllamaSuggestions fetcher={fetcher} t={t} onSelect={setName} pullBusy={busy} />
       <article className={css.card}>
         <div className={css.cardHeader}>
           <h3 className={css.cardTitle}>{t('models.installed')}</h3>

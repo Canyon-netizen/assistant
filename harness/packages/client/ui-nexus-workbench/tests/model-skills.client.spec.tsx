@@ -24,6 +24,7 @@ describe('model and skill management', () => {
       switch (String(target)) {
         case 'nexus/api/llm/models/local': return json({ models: ['example:local'] })
         case 'nexus/api/llm/pulls': return json({ tasks: [] })
+        case 'nexus/api/llm/pull/suggestions': return json({ models: [] })
         case 'nexus/api/llm/ollama/status': return json({ installed: true, running: true, version: '0.0.1' })
         case 'nexus/api/llm/pull':
           expect(init?.method).toBe('POST')
@@ -49,6 +50,67 @@ describe('model and skill management', () => {
     expect(fetcher.mock.calls.filter(([path]) => path === 'nexus/api/cli-agents/status')).toHaveLength(1)
   })
 
+  it('shows the backend memory budget and fit, and can fill a model tag without starting a pull', async () => {
+    const memoryNote = 'Apple Silicon unified memory is shared by the CPU and GPU.'
+    const fetcher = vi.fn(async (target: string | URL) => {
+      switch (String(target)) {
+        case 'nexus/api/llm/models/local': return json({ models: [] })
+        case 'nexus/api/llm/pulls': return json({ tasks: [] })
+        case 'nexus/api/llm/pull/suggestions':
+          return json({
+            memory_model: 'unified', memory_model_note: memoryNote, ram_budget_gb: 16, ram_unknown: false,
+            models: [
+              { tag: 'fixture:small', fits: true, ram_gb: 5 },
+              { tag: 'fixture:large', fits: false, ram_gb: 28 },
+            ],
+          })
+        default: throw new Error(`Unexpected request ${String(target)}`)
+      }
+    })
+    const view = render(<ModelSkillsTab fetcher={fetcher} t={t} />)
+    expect(await view.findByText(memoryNote)).toBeTruthy()
+    expect(view.getByText('About 16 GB available for models')).toBeTruthy()
+    expect(view.getByText('Fits memory budget')).toBeTruthy()
+    expect(view.getByText('Exceeds memory budget')).toBeTruthy()
+    expect(view.getByText('About 28 GB of memory required')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Use fixture:small' }))
+    expect((view.getByRole('textbox', { name: 'Model name or tag' }) as HTMLInputElement).value).toBe('fixture:small')
+    expect(fetcher.mock.calls.some(([target]) => String(target) === 'nexus/api/llm/pull')).toBe(false)
+  })
+
+  it('allows a manual pull when recommendations fail and keeps unknown memory distinct after retry', async () => {
+    let attempts = 0
+    const wrongMemoryNote = 'This note belongs to a different device.'
+    const fetcher = vi.fn(async (target: string | URL, init?: RequestInit) => {
+      switch (String(target)) {
+        case 'nexus/api/llm/models/local': return json({ models: ['existing:model'] })
+        case 'nexus/api/llm/pulls': return json({ tasks: [] })
+        case 'nexus/api/llm/pull':
+          expect(init?.method).toBe('POST')
+          expect(JSON.parse(String(init?.body))).toEqual({ model: 'manual:model' })
+          return json({ status: 'ok', task: { id: 'aabbccddeeff', model: 'manual:model', status: 'queued', percent: 0 } })
+        case 'nexus/api/llm/pull/suggestions':
+          if (++attempts === 1) return json({ detail: 'Unavailable' }, 503)
+          return json({
+            memory_model: 'discrete', memory_model_note: wrongMemoryNote, ram_budget_gb: null, ram_unknown: true,
+            models: [{ tag: 'fixture:unknown', fits: null, ram_gb: 5 }],
+          })
+        default: throw new Error(`Unexpected request ${String(target)}`)
+      }
+    })
+    const view = render(<ModelSkillsTab fetcher={fetcher} t={t} />)
+    expect((await view.findByRole('alert')).textContent).toContain('Model recommendations could not be loaded')
+    expect(await view.findByText('existing:model')).toBeTruthy()
+    fireEvent.change(view.getByLabelText('Model name or tag'), { target: { value: 'manual:model' } })
+    fireEvent.click(view.getByRole('button', { name: 'Pull model' }))
+    expect(await view.findByText('Queued')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Reload recommendations' }))
+    expect(await view.findByText('Memory fit unknown')).toBeTruthy()
+    expect(view.queryByText('Fits memory budget')).toBeNull()
+    expect(view.queryByText(wrongMemoryNote)).toBeNull()
+    expect(view.queryByRole('alert')).toBeNull()
+  })
+
   it('searches ModelScope explicitly and exposes a confirmed cancellation', async () => {
     const modelId = 'demo/fixture-gguf'
     const taskId = '012345abcdef'
@@ -58,6 +120,7 @@ describe('model and skill management', () => {
       switch (url.pathname) {
         case '/nexus/api/llm/models/local': return json({ models: [] })
         case '/nexus/api/llm/pulls': return json({ tasks: [] })
+        case '/nexus/api/llm/pull/suggestions': return json({ models: [] })
         case '/nexus/api/modelscope/tasks': return json({ tasks: cancelled ? [{ id: taskId, model_id: modelId, status: 'cancelled' }] : [] })
         case '/nexus/api/modelscope/models':
           expect(url.searchParams.get('q')).toBe('small/gguf')
@@ -93,6 +156,7 @@ describe('model and skill management', () => {
       switch (String(target)) {
         case 'nexus/api/llm/models/local': return json({ models: [] })
         case 'nexus/api/llm/pulls': return json({ tasks: [] })
+        case 'nexus/api/llm/pull/suggestions': return json({ models: [] })
         case 'nexus/api/skills/list?details=true':
           return json({ skills: [{ name: 'paper_search', category: 'research', description: 'Search research papers.' }] })
         case 'nexus/api/feature-modules':

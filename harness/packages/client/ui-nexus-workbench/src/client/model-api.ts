@@ -7,6 +7,18 @@ export interface OllamaStatus {
   readonly version: string
 }
 
+interface OllamaPullSuggestion {
+  readonly tag: string
+  readonly fit: 'fits' | 'overBudget' | 'unknown'
+  readonly estimatedRamGb: number | null
+}
+
+export interface OllamaPullSuggestions {
+  readonly models: readonly OllamaPullSuggestion[]
+  readonly unifiedMemoryNote: string | null
+  readonly ramBudgetGb: number | null
+}
+
 export type ModelTaskStatus = 'queued' | 'running' | 'success' | 'error' | 'cancelled'
 
 export interface ModelTask {
@@ -76,6 +88,33 @@ export function checkOllamaStatus(fetcher: Fetcher, signal: AbortSignal) {
 
 export function loadOllamaPulls(fetcher: Fetcher, signal: AbortSignal) {
   return request<{ readonly tasks: readonly OllamaTask[] }>(fetcher, signal, '/llm/pulls')
+}
+
+export async function loadOllamaPullSuggestions(fetcher: Fetcher, signal: AbortSignal): Promise<OllamaPullSuggestions> {
+  const result = await request<unknown>(fetcher, signal, '/llm/pull/suggestions')
+  if (typeof result !== 'object' || result === null || !('models' in result) || !Array.isArray(result.models)) {
+    throw new Error('Invalid Ollama pull suggestions')
+  }
+  const ramUnknown = 'ram_unknown' in result && result.ram_unknown === true
+  const ramBudgetGb = !ramUnknown && 'ram_budget_gb' in result && typeof result.ram_budget_gb === 'number'
+    ? result.ram_budget_gb
+    : null
+  const unifiedMemoryNote = 'memory_model' in result && result.memory_model === 'unified'
+    && 'memory_model_note' in result && typeof result.memory_model_note === 'string'
+    ? result.memory_model_note.trim()
+    : null
+  const rows: readonly unknown[] = result.models
+  const models = rows.map((row): OllamaPullSuggestion => {
+    if (typeof row !== 'object' || row === null || !('tag' in row) || typeof row.tag !== 'string' || !row.tag.trim()) {
+      throw new Error('Invalid Ollama model recommendation')
+    }
+    const fits = !ramUnknown && 'fits' in row ? row.fits : null
+    let fit: OllamaPullSuggestion['fit'] = 'unknown'
+    if (typeof fits === 'boolean') fit = fits ? 'fits' : 'overBudget'
+    const estimatedRamGb = 'ram_gb' in row && typeof row.ram_gb === 'number' ? row.ram_gb : null
+    return { tag: row.tag, fit, estimatedRamGb }
+  })
+  return { models, unifiedMemoryNote, ramBudgetGb }
 }
 
 export async function pullOllamaModel(fetcher: Fetcher, signal: AbortSignal, model: string) {
