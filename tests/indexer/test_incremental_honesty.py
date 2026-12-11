@@ -15,14 +15,15 @@
 #   3. 重索引不删 chunks_fts          → 虚表没有外键级联，旧块变幽灵行
 #   4. 切块前就写 index_hash          → 扫描件（0 chunk）永久占位、永不重试
 #
-# 环境里没有 ollama —— 这正好就是要验的场景：embedding 必然失败。
-# 被测逻辑一律不桩，PDF 是用 fitz 现造的真 PDF。
+# embedding HTTP 边界固定返回连接失败，避免宿主机服务影响测试。
+# PDF 是用 fitz 现造的真 PDF，索引与降级逻辑照常执行。
 """增量索引路径的诚实性：拿不到就说拿不到，别拿假数据顶上。"""
 
 import json
 import sqlite3
 import sys
 from pathlib import Path
+from urllib.error import URLError
 
 import pytest
 
@@ -32,9 +33,25 @@ if str(ROOT) not in sys.path:
 
 fitz = pytest.importorskip("fitz", reason="本机没装 PyMuPDF，造不了真 PDF")
 
+from core import embed_limits  # noqa: E402
 from db.indexer.incremental import (  # noqa: E402
     get_embedding, index_single_pdf, needs_reindex, get_schema_sql,
 )
+
+
+@pytest.fixture(autouse=True)
+def unavailable_embedding_backend(monkeypatch):
+    url = "http://127.0.0.1:1"
+    monkeypatch.setenv("PAPER_EMBED_URL", url)
+
+    def reject_request(*args, **kwargs):
+        raise URLError("embedding backend unavailable in test")
+
+    monkeypatch.setattr(embed_limits, "open_embed_request", reject_request)
+    try:
+        yield
+    finally:
+        embed_limits.clear_backend_failures(url)
 
 
 @pytest.fixture
@@ -89,7 +106,7 @@ def _fresh_db(path, shape="external"):
 # ── 1. embedding 拿不到就返回 None ──
 
 def test_embedding不可用时返回None而不是随机向量():
-    """本机没有 ollama，走的一定是失败分支。
+    """连接失败时走降级分支。
 
     旧实现返回 `[random.random() for _ in range(EMBED_DIM)]`，
     注释写着「仅用于测试」，但它就在生产路径上。
