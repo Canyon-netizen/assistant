@@ -277,10 +277,11 @@ def queries_from_library(conn: sqlite3.Connection,
     返回::
 
         {"subscription": {...}, "derived": [{label, count, query, ...}],
-         "skipped": [{label, count, reason}], "total_papers": N}
+         "skipped": [{label, count, reason}],
+         "missing": [{label, axis, reason}], "total_papers": N}
 
-    `skipped` 必须一起返回：调用方要能回答「为什么没有 xxx 的订阅」。
-    只给结果不给理由，用户会以为是自己配错了。
+    `missing` 记录当前论文库中未观察到的标签。
+    `skipped` 记录有标签但本轮未入选的方向。
 
     ## `recently_served`：轮转（2026-10-12 加）
 
@@ -326,18 +327,12 @@ def queries_from_library(conn: sqlite3.Connection,
         ax = rule.get("axis", "task")
         n = by_axis.get(ax, {}).get(rule["label"], 0)
         if n < rule["min_count"]:
-            # ⚠ 0 命中也要说「词表里没有这个词」，而不只是「篇数不够」——
-            #   前者是**表与词表对不上**（要改代码），后者是阈值问题
-            #   （数据涨上来就好）。混成一句话就永远查不出前者。
-            reason = ("词表里没有 %s.%s 这个标签（规则与词表对不上）"
-                      % (ax, rule["label"])) if n == 0 else \
-                     ("只有 %d 篇，低于阈值 %d" % (n, rule["min_count"]))
             if n:
-                skipped.append({"label": rule["label"], "axis": ax,
-                                "count": n, "reason": reason})
+                skipped.append({"label": rule["label"], "axis": ax, "count": n,
+                                "reason": "只有 %d 篇，低于阈值 %d" % (n, rule["min_count"])})
             else:
                 missing.append({"label": rule["label"], "axis": ax,
-                                "reason": reason})
+                                "reason": "当前论文库词表中未发现标签 %s.%s" % (ax, rule["label"])})
             continue
         derived.append({"label": rule["label"], "axis": ax, "count": n,
                         "query": rule["query"],
@@ -443,10 +438,7 @@ def queries_from_library(conn: sqlite3.Connection,
         },
         "derived": kept,
         "skipped": skipped,
-        # ⚠ `missing` 单独一路：这些是**规则与词表对不上**（要改代码），
-        #   与 `skipped` 的「篇数不够」（等数据涨上来就好）是两种病因。
-        #   混在一起就永远查不出前者 —— 2026-10-07 那次 12 条规则全废，
-        #   `skipped` 里一条记录都没有，因为 0 命中被 `if n:` 跳过了。
+        # 将未观察到的标签与有记录但本轮未入选的方向分开返回。
         "missing": missing,
         # ⚠ 轮转状态要**看得见**：没有它，「这次为什么少了一个方向」
         #   只能靠翻状态文件猜，而这正是当初饿死没人发现的原因。

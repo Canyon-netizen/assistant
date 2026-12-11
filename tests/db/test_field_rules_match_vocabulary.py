@@ -174,9 +174,7 @@ def test_V3c_dropped_rules_are_reported_with_reason(ro):
 
 # ── V4：两种病因必须分开报 ───────────────────────────────────────
 def test_V4_vocabulary_mismatch_is_separate_from_threshold(ro):
-    """`missing` = 词表里没这个词（**要改代码**）；
-    `skipped` = 词在但篇数不够（**等数据涨上来**）。
-    混成一句话就永远查不出前者。"""
+    """`missing` 记录未观测标签，`skipped` 记录本轮未入选方向。"""
     r = queries_from_library(ro)
     assert "missing" in r, "返回值里没有 missing 一路"
     for m in r["missing"]:

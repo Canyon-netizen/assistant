@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -88,7 +91,7 @@ class TestQueriesFromLibrary:
             assert not any("一" <= ch <= "鿿" for ch in q), q
 
     def test_低于阈值的标签不进订阅但要说明原因(self, tmp_path):
-        """`llm_reasoning` 阈值 20，给 2 篇 ⇒ 不进订阅，且要说明**为什么**。"""
+        """低于阈值的标签与当前库中未观察到的标签分别报告。"""
         conn = _conn(tmp_path)
         _add_papers(conn, {"rl_agents": 345, "llm_reasoning": 2})
         r = queries_from_library(conn)
@@ -97,6 +100,15 @@ class TestQueriesFromLibrary:
         skipped = {s["label"]: s for s in r["skipped"]}
         assert "llm_reasoning" in skipped, "没进订阅也没说明为什么"
         assert "低于阈值" in skipped["llm_reasoning"]["reason"]
+
+        missing = {m["label"]: m for m in r["missing"]}
+        assert "llm_reasoning" not in missing
+        assert "value_alignment" not in skipped
+        assert missing["value_alignment"] == {
+            "label": "value_alignment",
+            "axis": "method",
+            "reason": "当前论文库词表中未发现标签 method.value_alignment",
+        }
 
     def test_按篇数降序并受上限约束(self, tmp_path):
         conn = _conn(tmp_path)
@@ -331,6 +343,25 @@ class TestQueriesFromLibrary:
 
 
 # ── 端到端编排 ────────────────────────────────────────────────────────────
+
+
+def test_cli_reports_zero_observed_tags(tmp_path, monkeypatch):
+    db_path = tmp_path / "p.db"
+    with closing(_conn(tmp_path)) as conn:
+        _add_papers(conn, {"rl_agents": 30})
+
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPERS_DB", str(db_path))
+    result = subprocess.run(
+        [sys.executable, "scripts/papers/arxiv_pull.py", "--dry-run", "--db", str(db_path)],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "当前论文库词表中未发现标签 method.value_alignment" in result.stdout
+    assert "规则失效" not in result.stdout
 
 
 class TestRunPull:
