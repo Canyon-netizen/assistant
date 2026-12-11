@@ -187,6 +187,11 @@ def test_build_contract():
         assert "${{ inputs." not in run and "${{ github.event." not in run
         assert "gh-release" not in step.get("uses", "")
         assert "git tag" not in run and "gh release" not in run
+    macos_run = next(step["run"] for step in job["steps"]
+                     if step.get("name") == "Build and verify the macOS Electron DMG")
+    assert macos_run.index("hdiutil attach") < macos_run.index(
+        'python scripts/write_source_manifest.py --check-electron "$mount/Nexus.app"'
+    ) < macos_run.index("export NEXUS_PACKAGED_RECOVERY_BINARY")
     upload = job["steps"][-1]
     assert upload["uses"] == "actions/upload-artifact@v7"
     assert upload["if"] == "${{ !cancelled() }}"
