@@ -22,6 +22,7 @@
 
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -111,28 +112,23 @@ def test_页码尾巴不能放宽成任意后缀():
 
 # ────────── 2. 过滤的位置：必须在 top_k*2 截断之前 ──────────
 
-def test_过滤在截断之前_深位候选能补上来():
-    """RRF 排名里前 10 名有 6 个是参考文献 → 仍要拿满 top_k=5。
+def test_过滤在截断之前_深位候选能补上来(tmp_path, monkeypatch):
+    """固定前六名为参考文献，从真实检索入口验证截断前的过滤。"""
+    rows = [
+        (f"p{i}v1", f"Paper {i}", "References" if i <= 6 else "1 Introduction",
+         f"Attention was tested on controlled benchmarks in paper {i}.")
+        for i in range(1, 21)
+    ]
+    db_path = _建库(tmp_path / "ranked.db", rows)
+    retriever = PaperRetriever(db_path=db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        ranked_ids = [cid for (cid,) in conn.execute("SELECT id FROM chunks ORDER BY id")]
+    monkeypatch.setattr(retriever, "_fts_search", lambda *_args, **_kwargs: ranked_ids)
 
-    ⚠⚠ **这一条不验证 `retrieve()` 的接线，只说明这段逻辑本身该是什么行为。**
-      变异实测（把 `retrieve()` 里的过滤挪到 `[:top_k * 2]` 截断之后）时，
-      **本条是绿的**，红的是下面那两条端到端用例。
-      它把逻辑在测试里重写了一遍，所以天然测不到真实代码路径。
-      留着是为了把「顺序为什么重要」写成可执行的数字，
-      **别把它当成位置守卫** —— 位置由
-      `test_真实检索_候选池前排全是参考文献时仍拿满top_k` 守。
-    """
-    r = PaperRetriever.__new__(PaperRetriever)
-    r._fts_error = ""
-    r._ref_ids = {1, 2, 3, 4, 5, 6}      # 融合后前 6 名全是参考文献
-    fused = {i: 1.0 / (i + 1) for i in range(1, 21)}   # 共 20 个候选
+    hits = retriever.retrieve("attention", top_k=5, legs=("fts",))
 
-    ref_ids = r._reference_chunk_ids()
-    kept = {cid: sc for cid, sc in fused.items() if cid not in ref_ids}
-    ranked = sorted(kept, key=lambda cid: -kept[cid])[:5 * 2]
-
-    assert len(ranked) == 10, "剔除后候选池被掏空了 —— 没往深处回填"
-    assert min(ranked) == 7, "补上来的必须是排名 7 之后的候选"
+    assert [hit["paper_id"] for hit in hits] == [f"p{i}v1" for i in range(7, 12)]
+    assert {hit["dropped_refs"] for hit in hits} == {6}
 
 
 def test_过滤在截断之后会少给结果():
@@ -328,12 +324,10 @@ def test_回填之后必须能失效缓存(tmp_path):
 
 
 def test_真实检索_候选池前排全是参考文献时仍拿满top_k(tmp_path):
-    """**本文件最要紧的一条**：过滤的位置必须是端到端验的。
+    """用真实 FTS 排名验证参考文献占满前排时仍能返回正文。
 
-    上面 `test_过滤在截断之前_深位候选能补上来` 把过滤逻辑在测试里
-    重写了一遍，它证明不了 `retrieve()` 真按那个顺序接线 ——
-    把 `retrieve()` 里的过滤挪到 `[:top_k * 2]` **之后**，那条照样全绿。
-    这一条打的是真实路径。
+    上面的固定排名用例只替换 FTS 产出的候选顺序。
+    这一条同时检查实际 BM25 排名和 `retrieve()` 的过滤顺序。
 
     语料的判别性是量出来的（`.cache/probe/ref_discrim.py`）：
         FTS 候选池      30 个
