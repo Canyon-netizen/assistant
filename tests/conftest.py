@@ -36,7 +36,10 @@
 把数据根整体重定向才是结构性修复 —— 任何**现在**和**将来**忘了传参的测试
 都只会写到临时目录。
 """
+import os
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -137,6 +140,38 @@ def real_library_db() -> Path:
     """
     from core.paths import resource_root
     return resource_root() / "memory_store" / "papers.db"
+
+
+@pytest.fixture(scope="session")
+def real_library_evidence(real_library_db: Path) -> Path:
+    """选择只读的真实语料。PAPERS_DB 继续由产品测试用于临时库。"""
+    override = os.environ.get("NEXUS_TEST_LIBRARY_DB")
+    selected = Path(override).expanduser() if override is not None else real_library_db
+    if not selected.is_file() or selected.stat().st_size == 0:
+        if override is not None:
+            pytest.fail(f"NEXUS_TEST_LIBRARY_DB 未指定有效的非空文件：{selected}", pytrace=False)
+        pytest.skip("真实论文库未提供或是空文件，可用 NEXUS_TEST_LIBRARY_DB 指定快照")
+    source = selected.resolve()
+    try:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+            has_papers = conn.execute("SELECT 1 FROM papers LIMIT 1").fetchone()
+            conn.execute("SELECT 1 FROM chunks LIMIT 0")
+    except sqlite3.Error as exc:
+        pytest.fail(f"真实论文库快照无效（{source}）：{exc}", pytrace=False)
+    if not has_papers:
+        pytest.fail(f"真实论文库快照没有论文：{source}", pytrace=False)
+    return source
+
+
+@pytest.fixture(scope="session")
+def real_library_snapshot(real_library_evidence: Path, tmp_path_factory) -> Path:
+    """通过 SQLite 备份取得含 WAL 提交的临时副本，产品入口只打开副本。"""
+    snapshot = tmp_path_factory.mktemp("real-library") / "papers.db"
+    uri = real_library_evidence.as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source:
+        with closing(sqlite3.connect(snapshot)) as destination:
+            source.backup(destination)
+    return snapshot
 
 
 # ── embedding 后端的失败记忆：**每条测试之间必须清干净（2026-10-07） ──

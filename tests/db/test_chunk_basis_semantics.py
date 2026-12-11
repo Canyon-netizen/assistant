@@ -32,18 +32,14 @@ def test_api_basis_still_produces_searchable_text():
     assert text.strip(), "api 层也必须有可检索文本"
 
 
-def test_api_basis_is_not_absence_of_chunks():
+def test_api_basis_is_not_absence_of_chunks(real_library_evidence):
     """⚠ `api` ≠ 没有块。真库里 api 组的绝大多数论文**是有 chunks 的**。
 
     这条判据存在的理由：有人（含我）会据 `chunk_basis` 推断「这批论文
     没正文所以搜不到」⇒ 进而把摘要从索引里删掉 —— 那会让 17352 篇
     论文全部变成死条目。
     """
-    db = "memory_store/papers.db"
-    try:
-        con = sqlite3.connect(db)
-    except sqlite3.OperationalError:
-        pytest.skip("真库不在")
+    con = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         n_api = con.execute(
             "SELECT COUNT(*) FROM papers WHERE json_valid(meta_json) "

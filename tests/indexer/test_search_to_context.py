@@ -39,8 +39,6 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-_REAL_DB = _ROOT / "memory_store" / "papers.db"
-HAS_REAL_DB = _REAL_DB.exists()
 
 
 # ────────────────────────── 夹具 ──────────────────────────
@@ -471,8 +469,7 @@ def test_broken_fts_index_is_indistinguishable_from_empty_library(tmp_path):
 # 4. 真库上的端到端行为（需要 memory_store/papers.db）
 # ══════════════════════════════════════════════════════════
 
-@pytest.mark.skipif(not HAS_REAL_DB, reason="需要 memory_store/papers.db")
-def test_real_db_chinese_query_reaches_context(monkeypatch):
+def test_real_db_chinese_query_reaches_context(monkeypatch, real_library_snapshot):
     """真库 + 对话真实入口：中文查询必须有命中，且正文真的进上下文。
 
     2026-09-30 修过中文检索（`tests/indexer/test_search_relaxed.py` 锁的是
@@ -481,7 +478,7 @@ def test_real_db_chinese_query_reaches_context(monkeypatch):
     """
     from app.backend import chat as chat_mod
 
-    monkeypatch.setattr(chat_mod, "_papers_db_path", lambda: _REAL_DB)
+    monkeypatch.setattr(chat_mod, "_papers_db_path", lambda: real_library_snapshot)
     srcs = chat_mod.retrieve_sources("扩散模型可控生成")
     assert srcs, "真库上中文查询 0 命中 —— 中文检索的修复没穿透到对话链路"
     ctx = chat_mod.build_context_text(srcs)
@@ -489,7 +486,6 @@ def test_real_db_chinese_query_reaches_context(monkeypatch):
     assert srcs[0]["title"], "第一条没有标题"
 
 
-@pytest.mark.skipif(not HAS_REAL_DB, reason="需要 memory_store/papers.db")
 def test_no_embeddings_so_retrieve_does_not_call_embed(monkeypatch, small_db):
     """库里 0 条向量时，`retrieve()` 不该再去 POST 嵌入端点。
 
@@ -529,8 +525,16 @@ def test_no_embeddings_so_retrieve_does_not_call_embed(monkeypatch, small_db):
     assert calls == [], "库里没有向量就不该去问嵌入端点"
 
 
-@pytest.mark.parametrize("data_source", ["partial_fixture", "local_library"])
-def test_vector_leg_reports_coverage_without_probing(monkeypatch, tmp_path, data_source):
+@pytest.mark.parametrize(
+    "data_source",
+    [
+        "partial_fixture",
+        pytest.param("local_library", marks=pytest.mark.real_library),
+    ],
+)
+def test_vector_leg_reports_coverage_without_probing(
+    monkeypatch, tmp_path, request, data_source
+):
     """同库且均未探测后端时，健康检查和论文库面板应报告一致的向量状态。"""
     import app.backend.library as lib
     from indexer.search import PaperRetriever
@@ -538,9 +542,7 @@ def test_vector_leg_reports_coverage_without_probing(monkeypatch, tmp_path, data
     model = lib._configured_embed_model()
     monkeypatch.setenv("PAPER_EMBED_URL", "http://embedding.fixture.invalid")
     if data_source == "local_library":
-        db_path = _REAL_DB
-        if not db_path.is_file():
-            pytest.skip("需要 memory_store/papers.db")
+        db_path = request.getfixturevalue("real_library_snapshot")
     else:
         db_path = _make_db(tmp_path / "partial.db", [
             {"paper_id": "p1", "text": "An indexed passage"},

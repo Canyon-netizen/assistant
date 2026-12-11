@@ -307,10 +307,8 @@ def test_检索结果非空且带标签(small_db):
 # ────────── 3. 真库 ──────────
 
 @pytest.fixture(scope="module")
-def real_db(real_library_db: Path):
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
-    return str(real_library_db)
+def real_db(real_library_snapshot: Path):
+    return str(real_library_snapshot)
 
 
 def test_装置自证_跑的是真库(real_db: str):

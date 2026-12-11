@@ -35,8 +35,6 @@ import sqlite3
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[2]
-DB = _ROOT / "memory_store" / "papers.db"
 
 ONE = "0.8 0.82 0.85 0.88 0.9 0.92 0.93 0.95 1.0".split()
 TEN = "6.0 7.0 8.0 9.0 10.0".split()
@@ -96,11 +94,8 @@ def test_归一是幂等的且不动原值():
 
 # ── 真库状态层（会变；变了就要求改写本用例，不是 bug）──────────────
 
-def test_真库两套量纲并存():
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+def test_真库两套量纲并存(real_library_evidence):
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         rows = [r[0] for r in c.execute(
             "SELECT json_extract(meta_json,'$.score') FROM papers "
