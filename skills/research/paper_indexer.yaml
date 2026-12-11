@@ -15,9 +15,8 @@ description: |
   disk writes — promising "already downloaded" before that is verified is
   exactly the kind of false promise this skill exists to remove.
 
-  Database path comes from core.paths.data_path("papers.db")
-  (dev: <project root>/memory_store/; frozen: ~/Library/Application Support/).
-  It is never hardcoded, so the same skill works in the packaged .app.
+  The explicit database path takes precedence. Otherwise use PAPERS_DB
+  or papers.db in the application data directory.
 
   Degradation: an unopenable library, a missing PDF, an encrypted / corrupt PDF
   and a scanned PDF with no text layer each return a readable Chinese reason
@@ -35,7 +34,7 @@ input_schema:
       description: "本地 PDF 路径；list / 单串 / 逗号或换行分隔串都接受"
     db_path:
       type: string
-      description: "论文库路径；默认 core.paths.data_path('papers.db')"
+      description: "论文库路径，默认使用 PAPERS_DB 或数据根下的 papers.db"
     scan_dir:
       type: string
       description: "额外扫描该目录下全部 *.pdf（不存在则忽略，不算错误）"

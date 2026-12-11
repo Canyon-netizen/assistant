@@ -21,7 +21,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from db import connect  # noqa: E402
-from core.paths import data_path  # noqa: E402
+from core.pull_state import current_db_path  # noqa: E402
 from db.indexer.paper_schema import upsert_paper_meta_fts  # noqa: E402
 from db.fts_shape import fts_insert_chunk, fts_delete_paper, fts_is_external  # noqa: E402
 from indexer.chunker import chunk_by_section  # noqa: E402
@@ -137,12 +137,6 @@ def _vec_blob(vec: List[float], dtype: Optional[str] = None) -> bytes:
         from core.embed_limits import store_dtype
         dtype = store_dtype()
     return pack(vec, dtype)
-
-
-# ⚠ 2026-10-01 修：模块级入口（scan_and_index / rebuild / stats / CLI）
-# 的 db_path 默认值原来写死 `memory_store/papers.db`（cwd 相对），
-# 只改了底下的 index_pdf 是不够的 —— 那些出口照样读别的库。
-_DEFAULT_DB = str(data_path("papers.db"))
 
 
 class NoTextLayerError(RuntimeError):
@@ -427,9 +421,9 @@ def _pair_id(pdf_path: str) -> str:
     return hashlib.sha256(pdf_path.encode()).hexdigest()[:16]
 
 
-def scan_and_index(papers_dir: str = "workspace/papers", db_path: str = _DEFAULT_DB,
+def scan_and_index(papers_dir: str = "workspace/papers", db_path: Optional[str] = None,
                    embed: bool = True):
-    conn = connect(db_path)
+    conn = connect(current_db_path() if db_path is None else db_path)
     n_new, n_skip, n_err = 0, 0, 0
     for pdf in sorted(Path(papers_dir).rglob("*.pdf")):
         s = str(pdf)
@@ -449,8 +443,9 @@ def scan_and_index(papers_dir: str = "workspace/papers", db_path: str = _DEFAULT
     print("完成：新增/更新 %d · 跳过 %d · 失败 %d" % (n_new, n_skip, n_err))
 
 
-def rebuild(db_path: str = _DEFAULT_DB, papers_dir: str = "workspace/papers"):
+def rebuild(db_path: Optional[str] = None, papers_dir: str = "workspace/papers"):
     """全量重建：清空 chunks/embeddings/fts 后重索引（papers 元数据保留）。"""
+    db_path = str(Path(current_db_path()).absolute()) if db_path is None else db_path
     conn = connect(db_path)
     try:
         if fts_is_external(conn):
@@ -470,8 +465,8 @@ def rebuild(db_path: str = _DEFAULT_DB, papers_dir: str = "workspace/papers"):
     scan_and_index(papers_dir, db_path)
 
 
-def stats(db_path: str = _DEFAULT_DB):
-    conn = connect(db_path)
+def stats(db_path: Optional[str] = None):
+    conn = connect(current_db_path() if db_path is None else db_path)
     for t in ("papers", "chunks", "embeddings"):
         n = conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
         print("%s: %d" % (t, n))
@@ -501,15 +496,16 @@ def main():
     ap.add_argument("--file", metavar="PDF")
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--stats", action="store_true")
-    ap.add_argument("--db", default=_DEFAULT_DB)
+    ap.add_argument("--db", help="论文库路径，默认使用 PAPERS_DB 或数据根下的 papers.db")
     args = ap.parse_args()
+    db_path = current_db_path() if args.db is None else args.db
 
     if args.stats:
-        stats(args.db)
+        stats(db_path)
     elif args.rebuild:
-        rebuild(args.db)
+        rebuild(db_path)
     elif args.file:
-        conn = connect(args.db)
+        conn = connect(db_path)
         try:
             pid, n = index_pdf(conn, args.file)
         except NoTextLayerError as e:
@@ -518,7 +514,7 @@ def main():
             sys.exit(1)
         print("已索引 %s → %d chunks (id=%s)" % (args.file, n, pid))
     elif args.scan is not None:
-        scan_and_index(args.scan, args.db)
+        scan_and_index(args.scan, db_path)
     else:
         ap.print_help()
 

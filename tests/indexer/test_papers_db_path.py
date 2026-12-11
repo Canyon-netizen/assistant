@@ -24,6 +24,7 @@
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -38,9 +39,6 @@ fitz = pytest.importorskip("fitz", reason="本机没装 PyMuPDF，造不了真 P
 # ────────── ① 路径统一 ──────────
 
 MODULES_WITH_DEFAULT_DB = [
-    ("db", "_DEFAULT_DB"),
-    ("indexer.search", "_DEFAULT_DB"),
-    ("indexer.pipeline", "_DEFAULT_DB"),
     ("db.indexer.incremental", "DEFAULT_DB"),
     ("scripts.papers.ingest_dpr", "DEFAULT_DB"),
 ]
@@ -68,22 +66,56 @@ def test_默认库路径走core_paths(modname, attr):
         % (modname, attr, got, data_path("papers.db")))
 
 
-def test_模块级入口的默认值也都走同一条路():
-    """indexer.pipeline 的 scan_and_index / rebuild / stats / CLI。
-
-    曾经只改了底下的 index_pdf，模块级那几个出口照样读 cwd 下的库 ——
-    「修了主路径、快捷出口照旧漏」那个形状，这里一并钉住。
-    """
-    import inspect
-
-    from core.paths import data_path
+def test_索引命令与检索共用指定论文库(monkeypatch, tmp_path, capsys, no_meta_title_pdf):
+    from db import connect
     from indexer import pipeline
+    from indexer.search import PaperRetriever
+    from skills.research import paper_indexer
 
-    expected = str(data_path("papers.db"))
-    for fn_name in ("scan_and_index", "rebuild", "stats"):
-        fn = getattr(pipeline, fn_name)
-        got = inspect.signature(fn).parameters["db_path"].default
-        assert got == expected, "%s 的 db_path 默认是 %r" % (fn_name, got)
+    monkeypatch.chdir(tmp_path)
+    default = tmp_path / "data" / "papers.db"
+    selected = tmp_path / "selected.db"
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(default.parent))
+    for path, count in ((default, 1), (selected, 2)):
+        with closing(connect(str(path))) as conn, conn:
+            conn.executemany(
+                "INSERT INTO papers(id, title) VALUES (?, ?)",
+                [(f"paper-{i}", f"Paper {i}") for i in range(count)],
+            )
+
+    # PAPERS_DB 的相对路径以启动目录为基准，并在调用时读取。
+    monkeypatch.setenv("PAPERS_DB", selected.name)
+    assert Path(PaperRetriever().db_path) == selected
+    assert Path(PaperRetriever(str(default)).db_path) == default
+    assert paper_indexer.run(action="stats")["stats"]["papers"] == 2
+    assert paper_indexer.run(db_path=str(default), action="stats")["stats"]["papers"] == 1
+
+    pipeline.stats()
+    assert capsys.readouterr().out.splitlines()[0] == "papers: 2"
+    monkeypatch.setattr(sys, "argv", ["indexer.pipeline", "--stats"])
+    pipeline.main()
+    assert capsys.readouterr().out.splitlines()[0] == "papers: 2"
+    monkeypatch.setattr(sys, "argv", ["indexer.pipeline", "--stats", "--db", str(default)])
+    pipeline.main()
+    assert capsys.readouterr().out.splitlines()[0] == "papers: 1"
+
+    pipeline.scan_and_index(str(no_meta_title_pdf.parent), embed=False)
+    with closing(connect(str(selected))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] > 0
+    with closing(connect(str(default))) as conn, conn:
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+        conn.execute(
+            "INSERT INTO chunks(paper_id, seq, text, section, tokens) VALUES (?, ?, ?, ?, ?)",
+            ("paper-0", 0, "Keep this chunk", "Intro", 3),
+        )
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    pipeline.rebuild(papers_dir=str(empty))
+    with closing(connect(str(selected))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+    with closing(connect(str(default))) as conn:
+        assert conn.execute("SELECT text FROM chunks").fetchone()[0] == "Keep this chunk"
 
 
 def test_设了环境变量时三者指向同一个库(tmp_path):
@@ -102,10 +134,11 @@ def test_设了环境变量时三者指向同一个库(tmp_path):
         "import os; os.environ['ASSISTANT_DATA_DIR'] = %r\n"
         "import indexer.search as S, db.indexer.incremental as I\n"
         "import scripts.papers.ingest_dpr as D\n"
-        "print(S._DEFAULT_DB); print(I.DEFAULT_DB); print(D.DEFAULT_DB)\n"
+        "print(S.PaperRetriever().db_path); print(I.DEFAULT_DB); print(D.DEFAULT_DB)\n"
         % str(target)
     )
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT))
+    env.pop("PAPERS_DB", None)
     out = subprocess.run([sys.executable, "-B", "-c", code],
                          cwd=str(ROOT), env=env, capture_output=True,
                          text=True, timeout=120)
@@ -120,6 +153,7 @@ def test_检索器构造出的db_path就是papers_db(monkeypatch, tmp_path):
     """PaperRetriever() 不传参时必须落在 data_path 上，而不是项目根。"""
     from core.paths import data_path
     from indexer.search import PaperRetriever
+    monkeypatch.delenv("PAPERS_DB", raising=False)
     r = PaperRetriever()
     assert Path(r.db_path) == Path(data_path("papers.db")), r.db_path
 
@@ -188,22 +222,8 @@ def no_meta_title_pdf(tmp_path):
 
 @pytest.fixture
 def fresh_db(tmp_path):
-    """每条用例一个独立的数据目录 —— 不靠 monkeypatch 改全局环境。
-
-    `indexer.pipeline` / `indexer.search` 的默认库是在**模块导入时**算出来的，
-    事后改环境变量对已经 import 过的模块无效；而 reload 又会污染
-    同一次 pytest 会话里的其他用例。所以这里直接把默认库指到 tmp_path。
-    """
-    import indexer.pipeline as pipeline
-    from db.indexer.paper_schema import create_connection
-
-    target = tmp_path / "fresh"
-    target.mkdir()
-    db = target / "papers.db"
-    orig = pipeline._DEFAULT_DB if hasattr(pipeline, "_DEFAULT_DB") else None
-    yield db
-    if orig is not None:
-        pipeline._DEFAULT_DB = orig
+    """每条用例独立传入的论文库路径。"""
+    return tmp_path / "papers.db"
 
 
 def test_索引后标题不是文件名(fresh_db, no_meta_title_pdf):

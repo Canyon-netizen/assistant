@@ -20,12 +20,10 @@ arXiv 侧的可用性、限流、以及动辄几十 MB 的落盘带宽 —— �
 模板里写「已下载」就是本轮要消灭的那种**做不到的承诺**。
 所以这里只做「你已经把 PDF 放在本地了 → 我建索引」。
 
-库路径走 core.paths.data_path("papers.db")
---------------------------------------
-照抄 `core/app.py:AppContext._init_retriever` 的取法：开发态是
-`<项目根>/memory_store/papers.db`，打包态是 `~/Library/Application Support/
-ResearchAssistant/papers.db`。**不硬编码** `memory_store/papers.db` —— 那个
-默认值在 .app 里指向只读资源根，索引会静默写进 bundle。
+论文库路径
+----------
+显式路径优先，省略时使用 `PAPERS_DB` 或数据根下的 `papers.db`。
+与检索和论文库面板共用 `core.pull_state.current_db_path()`。
 
 降级优先（每种失败都给中文原因，放在 error / errors 键里）
 ------------------------------------------------
@@ -101,16 +99,11 @@ def _failure(reason: str, hint: str = "",
 
 
 def _db_path(explicit: Optional[str] = None) -> Path:
-    """库路径。显式入参 > core.paths.data_path("papers.db")。
-
-    绝不硬编码 `memory_store/papers.db`：`core/paths.py` 明确区分只读资源与
-    可写数据，打包态下前者指向 .app 内部（无写权限、升级即被覆盖）。
-    取法与 `core/app.py:AppContext._init_retriever` 一致。
-    """
+    """库路径。显式入参 > PAPERS_DB > 数据根下的 papers.db。"""
     if explicit and str(explicit).strip():
         return Path(str(explicit).strip()).expanduser()
-    from core.paths import data_path
-    return data_path("papers.db")
+    from core.pull_state import current_db_path
+    return Path(current_db_path()).absolute()
 
 
 # ────────────────────────── 入参归一化 ──────────────────────────
@@ -306,7 +299,7 @@ def run(
 
     Args:
         pdf_paths: 本地 PDF 路径（list / 单串 / 逗号分隔串均可）
-        db_path: 论文库路径。默认 `core.paths.data_path("papers.db")`
+        db_path: 论文库路径。默认使用 PAPERS_DB 或数据根下的 papers.db
         scan_dir: 额外扫描这个目录下的全部 *.pdf（不存在则忽略）
         action: index（默认，建索引）| stats（只报库统计）
         force: 忽略 needs_index，强制重建
@@ -459,7 +452,7 @@ def main():
                     help="本地 PDF 路径（可重复）")
     ap.add_argument("--scan-dir", dest="scan_dir", default=None,
                     help="扫描该目录下全部 *.pdf")
-    ap.add_argument("--db", default=None, help="论文库路径（默认数据根下 papers.db）")
+    ap.add_argument("--db", default=None, help="论文库路径，默认使用 PAPERS_DB 或数据根下的 papers.db")
     ap.add_argument("--stats", action="store_true", help="只查库统计")
     ap.add_argument("--force", action="store_true", help="忽略 needs_index 强制重建")
     ap.add_argument("--embeddings", dest="use_embeddings", default="auto",
@@ -497,7 +490,7 @@ METADATA = {
         "pdf_paths": {"type": "list[str] | str", "required": False, "default": None,
                       "description": "本地 PDF 路径；list、单串、逗号/换行分隔串都接受"},
         "db_path": {"type": "str", "required": False, "default": None,
-                    "description": "论文库路径；默认 core.paths.data_path('papers.db')"
+                    "description": "论文库路径，默认使用 PAPERS_DB 或数据根下的 papers.db"
                                    "（开发态 memory_store/，打包态 Application Support/）"},
         "scan_dir": {"type": "str", "required": False, "default": None,
                      "description": "额外扫描该目录下全部 *.pdf（不存在则忽略，不算错误）"},

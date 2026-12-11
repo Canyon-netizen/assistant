@@ -24,7 +24,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from core.paths import data_path  # noqa: E402  需在 sys.path 注入之后
+from core.pull_state import current_db_path  # noqa: E402
 from core.sections import (  # noqa: E402
     REFERENCE_SECTION_LIKE,
     is_reference_section,
@@ -51,17 +51,6 @@ import core.embed_codec as _embed_codec  # noqa: E402
 #   ⇒ 「索引里有几条」一律走 `fts_index_count()`（问 `chunks_fts_docsize`）。
 #   ⚠ `db.fts_shape` 只依赖标准库 ⇒ 这里顶层导入不会成环。
 from db.fts_shape import fts_index_count, fts_is_external  # noqa: E402
-
-# ⚠ 2026-10-01 修：这里原来写死 `memory_store/papers.db` 并按 _ROOT 解析，
-# 完全绕过 core.paths.data_root() —— 于是设了 ASSISTANT_DATA_DIR 时
-# **索引进 A 库、检索读 B 库**，刚导入的论文一篇也搜不到。
-# 实测：paper_indexer 写进 .cache/probe/data_run/papers.db，
-# 这里读到的却是项目根 memory_store/papers.db 里的另一批论文。
-#
-# 权威取法见 core/app.py:AppContext._init_retriever 与 skills/research/paper_indexer.py
-# 顶部的说明：「用户可写的数据一律走 data_path()」。
-_DEFAULT_DB = str(data_path("papers.db"))
-
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -1847,8 +1836,10 @@ _embed_url_resolved_cache: Optional[Tuple[str, str]] = None
 class PaperRetriever:
     """论文库检索器（满足 core.contracts.RetrieverLike）。"""
 
-    def __init__(self, db_path: str = _DEFAULT_DB, embed_model: str = "bge-m3",
+    def __init__(self, db_path: Optional[str] = None, embed_model: str = "bge-m3",
                  ollama_url: Optional[str] = None, *, require_existing: bool = False):
+        if db_path is None:
+            db_path = str(Path(current_db_path()).absolute())
         self.db_path = str(db_path) if Path(db_path).is_absolute() \
             else str(_ROOT / db_path)
         self._require_existing = require_existing
