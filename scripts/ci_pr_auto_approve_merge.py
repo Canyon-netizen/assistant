@@ -19,6 +19,59 @@ REQUIRED_PR_GATE_CHECKS = (
 )
 TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 BOT_LOGIN = "github-actions[bot]"
+AI_APPROVED_LABEL = "ai-approved"
+NEEDS_HUMAN_LABEL = "needs-human"
+CHANGES_REQUESTED_LABEL = "changes-requested"
+AUTO_MERGE_LABEL = "auto-merge"
+RELEVANT_AUTOMATION_LABELS = frozenset({AI_APPROVED_LABEL, AUTO_MERGE_LABEL})
+BLOCKING_LABELS = (NEEDS_HUMAN_LABEL, CHANGES_REQUESTED_LABEL)
+HIGH_RISK_PATH_PREFIXES = (
+    ".github/workflows/",
+    ".github/codeql/",
+    ".github/actions/",
+    "scripts/ci_",
+    "scripts/release/",
+    "scripts/installer/",
+    "packaging/",
+    "app/installer/",
+    "sandbox/",
+    "harness/packages/credentials/",
+    "harness/scripts/release/",
+)
+HIGH_RISK_EXACT_PATHS = frozenset({
+    ".github/CODEOWNERS",
+    ".github/dependabot.yml",
+    "Dockerfile",
+    "install.sh",
+    "install.ps1",
+    "uninstall.sh",
+    "app/backend/security.py",
+    "app/backend/openai_auth_api.py",
+    "app/backend/installer.py",
+    "core/agent_permissions.py",
+    "skills/skill_market/security_audit.py",
+    "scripts/ops/uninstall.py",
+    "scripts/ops/install_embed_server.py",
+    "scripts/ops/collect_install_log.sh",
+    "harness/scripts/build-python-release.py",
+})
+HIGH_RISK_CODE_PREFIXES = (
+    "app/",
+    "core/",
+    "agents/",
+    "skills/",
+    "workflows/",
+    "scripts/",
+    "mcp_server/",
+    "router/",
+    "executors/",
+    "harness/packages/",
+    "harness/scripts/",
+)
+HIGH_RISK_SECURITY_SEGMENT_RE = re.compile(
+    r"(?:^|[/_.-])(?:auth|oauth|credential|credentials|secret|secrets|security|permission|permissions|signing|keychain)(?:[._/-]|$)",
+    re.IGNORECASE,
+)
 SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PR_NUMBER_RE = re.compile(r"^[1-9][0-9]*$")
@@ -98,6 +151,86 @@ def _get(client, path):
     return data
 
 
+def extract_pr_labels(pr: dict[str, Any]) -> set[str]:
+    raw_labels = pr.get("labels")
+    if not isinstance(raw_labels, list):
+        raise GitHubApiError("PR 标签字段缺失或格式无效")
+    labels: set[str] = set()
+    for item in raw_labels:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise GitHubApiError("PR 标签项格式无效")
+        name = item["name"].strip().lower()
+        if name:
+            labels.add(name)
+    return labels
+
+
+def _normalize_repo_path(path: str) -> str:
+    norm = path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
+def is_high_risk_path(path: str) -> bool:
+    if not isinstance(path, str) or not path.strip():
+        return True
+    norm = _normalize_repo_path(path)
+    if not norm or ".." in norm.split("/"):
+        return True
+    low = norm.lower()
+    if any(low == exact.lower() for exact in HIGH_RISK_EXACT_PATHS):
+        return True
+    if any(low.startswith(prefix.lower()) for prefix in HIGH_RISK_PATH_PREFIXES):
+        return True
+    if any(low.startswith(prefix) for prefix in HIGH_RISK_CODE_PREFIXES):
+        if "/tests/" not in f"/{low}" and not low.startswith("tests/"):
+            if HIGH_RISK_SECURITY_SEGMENT_RE.search(low):
+                return True
+    return False
+
+
+def find_high_risk_paths(files: list[dict[str, Any]], *, expected_count: int | None = None) -> list[str]:
+    if not isinstance(files, list) or not files:
+        raise GitHubApiError("PR 变更文件列表为空或无效，拒绝自动合并")
+    if (isinstance(expected_count, int) and not isinstance(expected_count, bool)
+            and expected_count > 0 and len(files) < expected_count):
+        raise GitHubApiError(
+            f"PR 变更文件列表不完整（获取 {len(files)} / 声明 {expected_count}），拒绝自动合并"
+        )
+    matched: list[str] = []
+    seen: set[str] = set()
+    for item in files:
+        if not isinstance(item, dict):
+            raise GitHubApiError("PR 变更文件项格式无效")
+        filename = item.get("filename")
+        if not isinstance(filename, str) or not filename.strip():
+            raise GitHubApiError("PR 变更文件缺少 filename")
+        candidates = [filename]
+        prev = item.get("previous_filename")
+        if isinstance(prev, str) and prev.strip():
+            candidates.append(prev)
+        for candidate in candidates:
+            norm = _normalize_repo_path(candidate)
+            if is_high_risk_path(norm) and norm not in seen:
+                seen.add(norm)
+                matched.append(norm)
+    return sorted(matched)
+
+
+def ensure_needs_human_label(client, repo: str, pr: dict[str, Any]) -> bool:
+    """若 PR 尚未打 needs-human 标签，则幂等追加。返回是否实际发起打标。"""
+    labels = extract_pr_labels(pr)
+    if NEEDS_HUMAN_LABEL in labels:
+        return False
+    status, data, _ = client.request_json(
+        "POST", f"/repos/{repo}/issues/{pr['number']}/labels",
+        {"labels": [NEEDS_HUMAN_LABEL]},
+    )
+    _require_success(status, data)
+    return True
+
+
 def evaluate_pr_eligibility(pr, *, repo, target_base_branch="main", expected_head_sha=None):
     try:
         if pr.get("state") != "open" or pr.get("draft") is not False:
@@ -118,8 +251,16 @@ def evaluate_pr_eligibility(pr, *, repo, target_base_branch="main", expected_hea
             return False, "head SHA 无效"
         if expected_head_sha is not None and sha != expected_head_sha:
             return False, "head SHA 已变化"
+        labels = extract_pr_labels(pr)
+        for blocking in BLOCKING_LABELS:
+            if blocking in labels:
+                return False, f"存在阻断标签: {blocking}"
+        if AI_APPROVED_LABEL not in labels:
+            return False, f"缺少放行标签: {AI_APPROVED_LABEL}"
         return True, "符合资格"
-    except (KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError, GitHubApiError) as exc:
+        if isinstance(exc, GitHubApiError):
+            return False, str(exc)
         return False, "PR 字段缺失或格式无效"
 
 
@@ -167,6 +308,26 @@ def verify_pr_gate_checks(check_runs, *, workflow_run_jobs=None, require_no_pend
     return True, "必检全部通过"
 
 
+def has_blocking_changes_requested(reviews: list[dict[str, Any]]) -> bool:
+    latest_by_reviewer: dict[str, tuple[int, str]] = {}
+    for review in reviews:
+        if not isinstance(review, dict):
+            continue
+        state = str(review.get("state") or "").upper()
+        if state not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            continue
+        reviewer = ((review.get("user") or {}).get("login") or "").strip().lower()
+        if not reviewer:
+            continue
+        review_id = review.get("id", 0)
+        if not isinstance(review_id, int) or isinstance(review_id, bool):
+            review_id = 0
+        prev = latest_by_reviewer.get(reviewer)
+        if prev is None or review_id >= prev[0]:
+            latest_by_reviewer[reviewer] = (review_id, state)
+    return any(state == "CHANGES_REQUESTED" for _, state in latest_by_reviewer.values())
+
+
 def is_already_approved_for_sha(reviews, head_sha, bot_login=BOT_LOGIN):
     relevant = [r for r in reviews if (r.get("user") or {}).get("login") == bot_login
                 and r.get("commit_id") == head_sha
@@ -174,9 +335,12 @@ def is_already_approved_for_sha(reviews, head_sha, bot_login=BOT_LOGIN):
     return max(relevant, key=lambda r: r.get("id", 0), default={}).get("state") == "APPROVED"
 
 
-def approve_pr(client, repo, pr_number, head_sha):
+def approve_pr(client, repo, pr_number, head_sha, *, reviews=None):
     path = f"/repos/{repo}/pulls/{pr_number}/reviews"
-    if is_already_approved_for_sha(client.paginate_list(path + "?per_page=100"), head_sha):
+    existing_reviews = (
+        client.paginate_list(path + "?per_page=100") if reviews is None else reviews
+    )
+    if is_already_approved_for_sha(existing_reviews, head_sha):
         return False
     status, data, _ = client.request_json("POST", path, {
         "commit_id": head_sha, "event": "APPROVE",
@@ -190,6 +354,20 @@ AUTO_MERGE_QUERY = """mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectI
   enablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId,
     mergeMethod: SQUASH, expectedHeadOid: $expectedHeadOid}) {
     pullRequest { id }
+  }
+}"""
+
+REVIEW_THREADS_QUERY = """query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewDecision
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved
+        }
+      }
+    }
   }
 }"""
 
@@ -209,6 +387,53 @@ CLOSING_ISSUES_QUERY = """query($owner: String!, $name: String!, $number: Int!, 
     }
   }
 }"""
+
+
+def check_review_threads_resolved(client, repo: str, pr_number: int, *, max_pages: int = 10) -> tuple[bool, str]:
+    """分页校验 PR 是否存在未解决 reviewThread 或 CHANGES_REQUESTED（遇错严格 fail-closed）。"""
+    if not REPO_RE.fullmatch(repo):
+        raise GitHubApiError("仓库无效")
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        raise GitHubApiError("PR 编号无效")
+    owner, name = repo.split("/", 1)
+    cursor = None
+    seen_cursors: set[str] = set()
+    unresolved = 0
+    for _ in range(max_pages):
+        data = client.graphql(REVIEW_THREADS_QUERY, {
+            "owner": owner, "name": name, "number": pr_number, "cursor": cursor,
+        })
+        pr_data = (((data or {}).get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not isinstance(pr_data, dict):
+            raise GitHubApiError("未查询到 PR reviewThreads 信息")
+        if str(pr_data.get("reviewDecision") or "").upper() == "CHANGES_REQUESTED":
+            return False, "存在未解决的 CHANGES_REQUESTED 审查结论"
+        threads = pr_data.get("reviewThreads")
+        if not isinstance(threads, dict):
+            raise GitHubApiError("reviewThreads 响应格式无效")
+        nodes = threads.get("nodes")
+        if not isinstance(nodes, list):
+            raise GitHubApiError("reviewThreads nodes 响应格式无效")
+        for node in nodes:
+            if not isinstance(node, dict) or not isinstance(node.get("isResolved"), bool):
+                raise GitHubApiError("reviewThread 项格式无效")
+            if not node["isResolved"]:
+                unresolved += 1
+        page_info = threads.get("pageInfo")
+        if not isinstance(page_info, dict):
+            raise GitHubApiError("reviewThreads pageInfo 响应格式无效")
+        if not page_info.get("hasNextPage"):
+            break
+        next_cursor = page_info.get("endCursor")
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+            raise GitHubApiError("reviewThreads 分页游标无效")
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+    else:
+        raise GitHubApiError("reviewThreads 分页超过上限")
+    if unresolved > 0:
+        return False, f"存在 {unresolved} 个未解决的 review thread"
+    return True, "所有 review thread 已解决"
 
 
 def close_linked_issues_for_merged_pr(client, repo, pr_number, *, base_branch="main", max_pages=10):
@@ -327,6 +552,9 @@ def run_from_env(environ, client=None):
         event = environ.get("GITHUB_EVENT_NAME", "").strip()
         number = environ.get("INPUT_PR_NUMBER", "").strip()
         expected = None
+        run_id = ""
+        explicit_dispatch_pr = False
+        require_no_pending = False
         if not REPO_RE.fullmatch(repo) or not BRANCH_RE.fullmatch(base):
             raise GitHubApiError("仓库或目标分支无效")
         if event == "workflow_run":
@@ -337,7 +565,26 @@ def run_from_env(environ, client=None):
                     or not PR_NUMBER_RE.fullmatch(run_id) or not SHA_RE.fullmatch(expected)):
                 raise GitHubApiError("workflow_run 上下文无效")
             number = ""
-        elif event != "workflow_dispatch" or (number and not PR_NUMBER_RE.fullmatch(number)):
+        elif event == "pull_request_target":
+            action = environ.get("PR_EVENT_ACTION", "").strip()
+            if action not in {"ready_for_review", "labeled"}:
+                raise GitHubApiError("pull_request_target action 无效")
+            if action == "labeled":
+                label_name = environ.get("PR_EVENT_LABEL_NAME", "").strip().lower()
+                if label_name not in RELEVANT_AUTOMATION_LABELS:
+                    print(f"忽略无关标签事件: {label_name or '<empty>'}")
+                    return 0
+            number = environ.get("PR_EVENT_NUMBER", "").strip()
+            expected = environ.get("PR_EVENT_HEAD_SHA", "").strip()
+            if not PR_NUMBER_RE.fullmatch(number) or not SHA_RE.fullmatch(expected):
+                raise GitHubApiError("pull_request_target 上下文无效")
+            require_no_pending = True
+        elif event == "workflow_dispatch":
+            if number and not PR_NUMBER_RE.fullmatch(number):
+                raise GitHubApiError("触发事件或 PR 编号无效")
+            explicit_dispatch_pr = bool(number)
+            require_no_pending = True
+        else:
             raise GitHubApiError("触发事件或 PR 编号无效")
         if client is None:
             token = environ.get("GITHUB_TOKEN", "")
@@ -363,18 +610,49 @@ def run_from_env(environ, client=None):
         if not prs and not merged_prs:
             print("没有匹配的开放 PR")
         for pr in prs:
-            eligible, reason = evaluate_pr_eligibility(pr, repo=repo, target_base_branch=base, expected_head_sha=expected)
-            if eligible:
-                sha = pr["head"]["sha"]
-                checks = client.paginate_list(f"{root}/commits/{sha}/check-runs?per_page=100", "check_runs")
-                eligible, reason = verify_pr_gate_checks(checks, workflow_run_jobs=jobs,
-                                                        require_no_pending=event == "workflow_dispatch")
+            eligible, reason = evaluate_pr_eligibility(
+                pr, repo=repo, target_base_branch=base, expected_head_sha=expected
+            )
             if not eligible:
                 print(f"PR #{pr.get('number')}: 跳过，{reason}")
-                if number:
+                if explicit_dispatch_pr:
                     return 1
                 continue
-            approve_pr(client, repo, pr["number"], sha)
+            sha = pr["head"]["sha"]
+            checks = client.paginate_list(f"{root}/commits/{sha}/check-runs?per_page=100", "check_runs")
+            eligible, reason = verify_pr_gate_checks(
+                checks, workflow_run_jobs=jobs, require_no_pending=require_no_pending
+            )
+            if not eligible:
+                print(f"PR #{pr.get('number')}: 跳过，{reason}")
+                if explicit_dispatch_pr:
+                    return 1
+                continue
+            files = client.paginate_list(f"{root}/pulls/{pr['number']}/files?per_page=100", max_pages=30)
+            high_risk = find_high_risk_paths(files, expected_count=pr.get("changed_files"))
+            if high_risk:
+                added = ensure_needs_human_label(client, repo, pr)
+                label_note = "已自动添加 needs-human 标签" if added else "已存在 needs-human 标签"
+                print(
+                    f"PR #{pr['number']}: 阻断自动审批合并，命中高风险路径: "
+                    f"{', '.join(high_risk)}（{label_note}）"
+                )
+                if explicit_dispatch_pr:
+                    return 1
+                continue
+            reviews = client.paginate_list(f"{root}/pulls/{pr['number']}/reviews?per_page=100")
+            if has_blocking_changes_requested(reviews):
+                print(f"PR #{pr['number']}: 跳过，存在未解决的 CHANGES_REQUESTED 审查结论")
+                if explicit_dispatch_pr:
+                    return 1
+                continue
+            threads_ok, threads_reason = check_review_threads_resolved(client, repo, pr["number"])
+            if not threads_ok:
+                print(f"PR #{pr['number']}: 跳过，{threads_reason}")
+                if explicit_dispatch_pr:
+                    return 1
+                continue
+            approve_pr(client, repo, pr["number"], sha, reviews=reviews)
             outcome = squash_merge_or_arm_auto_merge(client, repo, pr, sha)
             print(f"PR #{pr['number']}: {outcome}")
             if outcome in {"merged", "already_merged"}:

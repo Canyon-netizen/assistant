@@ -11,11 +11,20 @@ SHA = "c2f4071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5a1"
 REPO = "Canyon-netizen/assistant"
 
 
-def pr():
-    return dict(number=11, state="open", draft=False, author_association="OWNER",
-                user={"login": "Canyon-netizen", "type": "User"}, node_id="PR_11",
-                base={"ref": "main", "repo": {"full_name": REPO}},
-                head={"sha": SHA, "repo": {"full_name": REPO, "fork": False}})
+def pr(*, labels=None, changed_files=1):
+    label_list = [{"name": "ai-approved"}] if labels is None else [{"name": name} for name in labels]
+    return dict(
+        number=11,
+        state="open",
+        draft=False,
+        author_association="OWNER",
+        user={"login": "Canyon-netizen", "type": "User"},
+        node_id="PR_11",
+        labels=label_list,
+        changed_files=changed_files,
+        base={"ref": "main", "repo": {"full_name": REPO}},
+        head={"sha": SHA, "repo": {"full_name": REPO, "fork": False}},
+    )
 
 
 def checks():
@@ -23,8 +32,34 @@ def checks():
             for i, n in enumerate(m.REQUIRED_PR_GATE_CHECKS, 1)]
 
 
+def _gql_review_threads(nodes=(), *, review_decision="APPROVED", has_next=False, end_cursor=None):
+    return {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "reviewDecision": review_decision,
+                    "reviewThreads": {
+                        "pageInfo": {"hasNextPage": has_next, "endCursor": end_cursor},
+                        "nodes": list(nodes),
+                    },
+                }
+            }
+        }
+    }
+
+
 class FakeClient:
-    def __init__(self, responses=(), reviews=(), gql_error=None, gql_responses=(), commit_pulls=(), open_pulls=None):
+    def __init__(
+        self,
+        responses=(),
+        reviews=(),
+        gql_error=None,
+        gql_responses=(),
+        commit_pulls=(),
+        open_pulls=None,
+        files=None,
+        check_runs=None,
+    ):
         self.responses = list(responses)
         self.reviews = list(reviews)
         self.calls = []
@@ -32,16 +67,22 @@ class FakeClient:
         self.gql_responses = list(gql_responses)
         self.commit_pulls = list(commit_pulls)
         self.open_pulls = [pr()] if open_pulls is None else list(open_pulls)
+        self.files = [{"filename": "core/paper_scoring.py"}] if files is None else list(files)
+        self.check_runs = checks() if check_runs is None else list(check_runs)
 
     def request_json(self, method, path, payload=None):
         self.calls.append((method, path, payload))
         return self.responses.pop(0)
 
-    def paginate_list(self, path, item_key=None):
+    def paginate_list(self, path, item_key=None, max_pages=10):
         self.calls.append(("GET", path, None))
         if "/reviews" in path:
             return self.reviews
-        if "/check-runs" in path or "/jobs" in path:
+        if "/files" in path:
+            return self.files
+        if "/check-runs" in path:
+            return self.check_runs
+        if "/jobs" in path:
             return checks()
         if "/commits/" in path and "/pulls" in path:
             return self.commit_pulls
@@ -53,20 +94,39 @@ class FakeClient:
             raise m.GitHubApiError(self.gql_error)
         if self.gql_responses:
             return self.gql_responses.pop(0)
+        if "reviewThreads" in query:
+            return _gql_review_threads([])
         return {"data": {}}
 
 
 def test_workflow_contract():
     yaml = pytest.importorskip("yaml")
-    text = (ROOT / ".github/workflows/pr-auto-approve-merge.yml").read_text()
+    text = (ROOT / ".github/workflows/pr-auto-approve-merge.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
     triggers = doc.get("on", doc.get(True))
     assert triggers["workflow_run"] == {"workflows": ["PR Gate"], "types": ["completed"]}
+    assert triggers["pull_request_target"] == {
+        "branches": ["main"],
+        "types": ["ready_for_review", "labeled"],
+    }
     assert triggers["workflow_dispatch"]["inputs"]["pr_number"] == {"required": False, "type": "string"}
     assert doc["permissions"] == {}
-    assert doc["concurrency"]["cancel-in-progress"] is False
+    assert doc["concurrency"] == {
+        "group": "pr-auto-approve-merge-main",
+        "cancel-in-progress": False,
+    }
     assert list(doc["jobs"]) == ["auto-approve-and-merge"]
     job = doc["jobs"]["auto-approve-and-merge"]
+    cond = job["if"]
+    for snippet in (
+        "pull_request_target",
+        "ready_for_review",
+        "labeled",
+        "ai-approved",
+        "auto-merge",
+        "draft == false",
+    ):
+        assert snippet in cond, f"job if 条件缺少 {snippet}"
     assert job["permissions"] == dict(
         actions="write", checks="read", contents="write", issues="write", **{"pull-requests": "write"},
     )
@@ -75,7 +135,9 @@ def test_workflow_contract():
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     assert "${{" not in run["run"]
     assert run["env"]["TARGET_BASE_BRANCH"] == "main"
-    script = (ROOT / "scripts/ci_pr_auto_approve_merge.py").read_text()
+    for env_key in ("PR_EVENT_ACTION", "PR_EVENT_NUMBER", "PR_EVENT_HEAD_SHA", "PR_EVENT_LABEL_NAME"):
+        assert env_key in run["env"]
+    script = (ROOT / "scripts/ci_pr_auto_approve_merge.py").read_text(encoding="utf-8")
     for forbidden in ("delete-branch", "git/refs/heads"):
         assert forbidden not in text + script
     assert "import subprocess" not in script and "urlopen" not in script
@@ -88,19 +150,55 @@ def test_sha(sha, ok):
     assert m.evaluate_pr_eligibility(value, repo=REPO)[0] is ok
 
 
-@pytest.mark.parametrize("change", ["fork", "repo", "missing", "draft", "draft_missing", "base", "external", "bot", "closed", "sha"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fork",
+        "repo",
+        "missing",
+        "draft",
+        "draft_missing",
+        "base",
+        "external",
+        "bot",
+        "closed",
+        "sha",
+        "missing_ai_approved",
+        "needs_human",
+        "changes_requested",
+        "labels_missing",
+    ],
+)
 def test_eligibility_rejections(change):
     p = pr()
-    if change == "fork": p["head"]["repo"]["fork"] = True
-    if change == "repo": p["head"]["repo"]["full_name"] = "other/repo"
-    if change == "missing": p["head"]["repo"] = None
-    if change == "draft": p["draft"] = True
-    if change == "draft_missing": p.pop("draft")
-    if change == "base": p["base"]["ref"] = "dev"
-    if change == "external": p["author_association"] = "CONTRIBUTOR"
-    if change == "bot": p["user"] = {"login": "dependabot[bot]", "type": "Bot"}
-    if change == "closed": p["state"] = "closed"
-    if change == "sha": p["head"]["sha"] = "b" * 40
+    if change == "fork":
+        p["head"]["repo"]["fork"] = True
+    if change == "repo":
+        p["head"]["repo"]["full_name"] = "other/repo"
+    if change == "missing":
+        p["head"]["repo"] = None
+    if change == "draft":
+        p["draft"] = True
+    if change == "draft_missing":
+        p.pop("draft")
+    if change == "base":
+        p["base"]["ref"] = "dev"
+    if change == "external":
+        p["author_association"] = "CONTRIBUTOR"
+    if change == "bot":
+        p["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+    if change == "closed":
+        p["state"] = "closed"
+    if change == "sha":
+        p["head"]["sha"] = "b" * 40
+    if change == "missing_ai_approved":
+        p["labels"] = [{"name": "auto-merge"}]
+    if change == "needs_human":
+        p["labels"] = [{"name": "ai-approved"}, {"name": "needs-human"}]
+    if change == "changes_requested":
+        p["labels"] = [{"name": "ai-approved"}, {"name": "changes-requested"}]
+    if change == "labels_missing":
+        p.pop("labels")
     assert not m.evaluate_pr_eligibility(p, repo=REPO, expected_head_sha=SHA)[0]
 
 
@@ -124,11 +222,151 @@ def test_reviews(state, sha, posted):
     assert any(c[0] == "POST" for c in client.calls) is posted
 
 
+def test_has_blocking_changes_requested():
+    assert m.has_blocking_changes_requested([
+        {"id": 1, "user": {"login": "reviewer-a"}, "state": "CHANGES_REQUESTED"},
+        {"id": 2, "user": {"login": "reviewer-a"}, "state": "COMMENTED"},
+    ])
+    assert not m.has_blocking_changes_requested([
+        {"id": 1, "user": {"login": "reviewer-a"}, "state": "CHANGES_REQUESTED"},
+        {"id": 3, "user": {"login": "reviewer-a"}, "state": "APPROVED"},
+    ])
+    assert not m.has_blocking_changes_requested([
+        {"id": 1, "user": {"login": "reviewer-a"}, "state": "CHANGES_REQUESTED"},
+        {"id": 3, "user": {"login": "reviewer-a"}, "state": "DISMISSED"},
+    ])
+    assert m.has_blocking_changes_requested([
+        {"id": 1, "user": {"login": "reviewer-a"}, "state": "CHANGES_REQUESTED"},
+        {"id": 2, "user": {"login": "reviewer-b"}, "state": "APPROVED"},
+    ])
+
+
+def test_review_threads_resolved_paginated_and_fail_closed():
+    ok_client = FakeClient(gql_responses=[
+        _gql_review_threads([{"isResolved": True}], has_next=True, end_cursor="c1"),
+        _gql_review_threads([{"isResolved": True}], has_next=False, end_cursor="c2"),
+    ])
+    assert m.check_review_threads_resolved(ok_client, REPO, 11)[0] is True
+
+    unresolved_client = FakeClient(gql_responses=[
+        _gql_review_threads([{"isResolved": True}], has_next=True, end_cursor="c1"),
+        _gql_review_threads([{"isResolved": False}], has_next=False, end_cursor="c2"),
+    ])
+    ok, reason = m.check_review_threads_resolved(unresolved_client, REPO, 11)
+    assert ok is False and "1" in reason
+
+    cr_client = FakeClient(gql_responses=[
+        _gql_review_threads([], review_decision="CHANGES_REQUESTED"),
+    ])
+    ok, reason = m.check_review_threads_resolved(cr_client, REPO, 11)
+    assert ok is False and "CHANGES_REQUESTED" in reason
+
+    # 游标循环、超页数、响应缺失与 GraphQL 异常均必须 fail-closed 抛错
+    loop_client = FakeClient(gql_responses=[
+        _gql_review_threads([], has_next=True, end_cursor="same"),
+        _gql_review_threads([], has_next=True, end_cursor="same"),
+    ])
+    with pytest.raises(m.GitHubApiError, match="游标"):
+        m.check_review_threads_resolved(loop_client, REPO, 11)
+
+    overflow_client = FakeClient(gql_responses=[
+        _gql_review_threads([], has_next=True, end_cursor="c1"),
+        _gql_review_threads([], has_next=True, end_cursor="c2"),
+    ])
+    with pytest.raises(m.GitHubApiError, match="上限"):
+        m.check_review_threads_resolved(overflow_client, REPO, 11, max_pages=2)
+
+    with pytest.raises(m.GitHubApiError):
+        m.check_review_threads_resolved(FakeClient(gql_responses=[{"data": {"repository": {"pullRequest": None}}}]), REPO, 11)
+
+    with pytest.raises(m.GitHubApiError):
+        m.check_review_threads_resolved(FakeClient(gql_error="GraphQL timeout"), REPO, 11)
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        (".github/workflows/pr-gate.yml", True),
+        (".github/CODEOWNERS", True),
+        (".github/codeql/codeql-config.yml", True),
+        (".github/dependabot.yml", True),
+        ("scripts/ci_pr_auto_approve_merge.py", True),
+        ("scripts/ci_auto_issue_on_failure.py", True),
+        ("packaging/macos/Info.plist", True),
+        ("scripts/release/release.py", True),
+        ("scripts/installer/install_log.py", True),
+        ("install.sh", True),
+        ("app/backend/security.py", True),
+        ("app/backend/openai_auth_api.py", True),
+        ("core/agent_permissions.py", True),
+        ("sandbox/runner.py", True),
+        ("harness/packages/credentials/index.ts", True),
+        ("agents/bridge/oauth_store.py", True),
+        ("../escape.py", True),
+        ("", True),
+        ("core/paper_scoring.py", False),
+        ("core/token_efficiency.py", False),
+        ("app/backend/server.py", False),
+        ("tests/ci/test_pr_auto_approve_merge.py", False),
+        ("agents/tests/test_auth.py", False),
+        ("docs/dev/security-whitepaper.md", False),
+    ],
+)
+def test_high_risk_path_detection(path, expected):
+    assert m.is_high_risk_path(path) is expected
+
+
+def test_find_high_risk_paths_renames_and_incomplete_listing():
+    hits = m.find_high_risk_paths(
+        [
+            {"filename": "core/foo.py"},
+            {"filename": "core/moved.py", "previous_filename": "scripts/ci_secret_scan.py"},
+            {"filename": ".github/workflows/ci.yml"},
+        ],
+        expected_count=3,
+    )
+    assert hits == [".github/workflows/ci.yml", "scripts/ci_secret_scan.py"]
+
+    with pytest.raises(m.GitHubApiError, match="不完整"):
+        m.find_high_risk_paths([{"filename": "core/foo.py"}], expected_count=5)
+
+    with pytest.raises(m.GitHubApiError, match="为空"):
+        m.find_high_risk_paths([])
+
+
+def test_high_risk_blocks_and_labels_needs_human_idempotently(capsys):
+    # 命中高风险路径时拒绝审批和合并，并自动追加 needs-human 标签
+    client = FakeClient(
+        responses=[(200, [{"name": "needs-human"}], {})],
+        files=[{"filename": ".github/workflows/pr-gate.yml"}],
+    )
+    env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
+    )
+    assert m.run_from_env(env, client) == 0
+    out = capsys.readouterr().out
+    assert ".github/workflows/pr-gate.yml" in out
+    assert "needs-human" in out
+    posts = [c for c in client.calls if c[0] == "POST"]
+    assert posts == [("POST", f"/repos/{REPO}/issues/11/labels", {"labels": ["needs-human"]})]
+    assert not any(c[0] == "PUT" for c in client.calls)
+
+    # 已有 needs-human 时幂等不重复打标
+    already_labeled = pr(labels=["ai-approved", "needs-human"])
+    assert m.ensure_needs_human_label(FakeClient(), REPO, already_labeled) is False
+
+
 @pytest.mark.parametrize("mode,outcome", [("direct", "merged"), ("auto", "auto_merge_enabled"), ("clean", "merged"), ("merged", "already_merged"), ("changed", None)])
 def test_merge(mode, outcome):
     latest = deepcopy(pr())
     latest["merged"] = mode == "merged"
-    if mode == "changed": latest["head"]["sha"] = "b" * 40
+    if mode == "changed":
+        latest["head"]["sha"] = "b" * 40
     responses = [(200, {"merged": True}, {})] if mode == "direct" else [(405, {}, {}), (200, latest, {}), (200, {"merged": True}, {})]
     client = FakeClient(responses, gql_error="Pull request is in clean status" if mode == "clean" else None)
     if outcome is None:
@@ -141,22 +379,103 @@ def test_merge(mode, outcome):
         assert client.calls[-1][2]["expectedHeadOid"] == SHA
 
 
-@pytest.mark.parametrize("event,number", [("workflow_run", ""), ("workflow_dispatch", "11"), ("workflow_dispatch", "")])
-def test_entrypoint(event, number, monkeypatch):
+@pytest.mark.parametrize(
+    "event,extra_env,needs_get_pr",
+    [
+        ("workflow_run", {}, False),
+        ("workflow_dispatch", {"INPUT_PR_NUMBER": "11"}, True),
+        ("workflow_dispatch", {"INPUT_PR_NUMBER": ""}, False),
+        (
+            "pull_request_target",
+            {"PR_EVENT_ACTION": "ready_for_review", "PR_EVENT_NUMBER": "11", "PR_EVENT_HEAD_SHA": SHA},
+            True,
+        ),
+        (
+            "pull_request_target",
+            {
+                "PR_EVENT_ACTION": "labeled",
+                "PR_EVENT_LABEL_NAME": "ai-approved",
+                "PR_EVENT_NUMBER": "11",
+                "PR_EVENT_HEAD_SHA": SHA,
+            },
+            True,
+        ),
+        (
+            "pull_request_target",
+            {
+                "PR_EVENT_ACTION": "labeled",
+                "PR_EVENT_LABEL_NAME": "auto-merge",
+                "PR_EVENT_NUMBER": "11",
+                "PR_EVENT_HEAD_SHA": SHA,
+            },
+            True,
+        ),
+    ],
+)
+def test_entrypoint(event, extra_env, needs_get_pr, monkeypatch):
     from unittest.mock import Mock
     close_hook = Mock(return_value=("already_closed", "关联 Issue 已关闭: [34]"))
     hook = Mock(return_value=("skipped", "版本未递增"))
     monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
     monkeypatch.setattr(m, "maybe_trigger_release_for_main", hook)
-    env = dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME=event, INPUT_PR_NUMBER=number,
-               WORKFLOW_RUN_EVENT="pull_request", WORKFLOW_RUN_CONCLUSION="success",
-               WORKFLOW_RUN_ID="47273324205", WORKFLOW_RUN_HEAD_SHA=SHA)
-    responses = ([(200, pr(), {})] if number else []) + [(200, {}, {}), (200, {"merged": True}, {})]
+    env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME=event,
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
+        **extra_env,
+    )
+    responses = ([(200, pr(), {})] if needs_get_pr else []) + [(200, {}, {}), (200, {"merged": True}, {})]
     client = FakeClient(responses)
     assert m.run_from_env(env, client) == 0
     assert client.calls[-1][2] == {"sha": SHA, "merge_method": "squash"}
     close_hook.assert_called_once_with(client, REPO, 11, base_branch="main")
     hook.assert_called_once_with(client, REPO, base_branch="main")
+
+
+def test_pull_request_target_filtering_and_guards():
+    # 无关标签事件直接忽略，不发任何 API 请求
+    unrelated_client = FakeClient()
+    env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="pull_request_target",
+        PR_EVENT_ACTION="labeled",
+        PR_EVENT_LABEL_NAME="enhancement",
+        PR_EVENT_NUMBER="11",
+        PR_EVENT_HEAD_SHA=SHA,
+    )
+    assert m.run_from_env(env, unrelated_client) == 0
+    assert unrelated_client.calls == []
+
+    # 存在进行中必检时，pull_request_target 必须拒绝合并且安全退出 0
+    pending_checks = checks() + [dict(id=99, name=m.REQUIRED_PR_GATE_CHECKS[0], status="in_progress")]
+    pending_client = FakeClient([(200, pr(), {})], check_runs=pending_checks)
+    ready_env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="pull_request_target",
+        PR_EVENT_ACTION="ready_for_review",
+        PR_EVENT_NUMBER="11",
+        PR_EVENT_HEAD_SHA=SHA,
+    )
+    assert m.run_from_env(ready_env, pending_client) == 0
+    assert not any(c[0] in {"POST", "PUT"} for c in pending_client.calls)
+
+    # 存在未解决 review thread 或 CHANGES_REQUESTED 审查时必须跳过
+    unresolved_client = FakeClient(
+        [(200, pr(), {})],
+        gql_responses=[_gql_review_threads([{"isResolved": False}])],
+    )
+    assert m.run_from_env(ready_env, unresolved_client) == 0
+    assert not any(c[0] in {"POST", "PUT"} for c in unresolved_client.calls)
+
+    cr_review_client = FakeClient(
+        [(200, pr(), {})],
+        reviews=[{"id": 5, "user": {"login": "maintainer"}, "state": "CHANGES_REQUESTED"}],
+    )
+    assert m.run_from_env(ready_env, cr_review_client) == 0
+    assert not any(c[0] in {"POST", "PUT"} for c in cr_review_client.calls)
 
 
 def test_pagination_and_graphql_errors():

@@ -1,4 +1,4 @@
-"""PR 门禁、CodeQL 与密钥扫描工作流契约测试。"""
+"""PR 门禁、CodeQL、Dependabot 与密钥扫描工作流契约测试。"""
 from __future__ import annotations
 
 import re
@@ -21,6 +21,9 @@ def test_pr_gate_and_codeql_workflows_structure():
     pr_gate = _load("pr-gate.yml")
     triggers = pr_gate.get("on") or pr_gate.get(True) or {}
     assert "pull_request" in triggers and "push" in triggers
+    pr_trigger = triggers["pull_request"]
+    assert pr_trigger["branches"] == ["main", "dev"]
+    assert pr_trigger["types"] == ["opened", "synchronize", "reopened", "ready_for_review"]
     assert pr_gate.get("permissions") == {"contents": "read"}
     jobs = pr_gate["jobs"]
     names = {job["name"] for job in jobs.values()}
@@ -51,9 +54,29 @@ def test_pr_gate_and_codeql_workflows_structure():
     assert security.get("permissions") == {"contents": "read"}
 
 
+def test_dependabot_targets_main_with_clean_strategy():
+    doc = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    assert doc["version"] == 2
+    updates = doc.get("updates") or []
+    assert len(updates) >= 2
+    ecosystems = {entry["package-ecosystem"] for entry in updates}
+    assert {"pip", "github-actions"}.issubset(ecosystems)
+    for entry in updates:
+        assert entry["target-branch"] == "main", f"{entry['package-ecosystem']} 必须指向 main"
+        assert entry["schedule"]["interval"] == "weekly"
+        assert entry["open-pull-requests-limit"] == 3
+        assert entry.get("groups"), f"{entry['package-ecosystem']} 应保留分组策略"
+
+
 def test_new_workflows_have_no_untrusted_inline_expressions():
     unsafe = re.compile(r"\$\{\{\s*github\.event\.")
-    for name in ("pr-gate.yml", "codeql.yml", "security.yml"):
+    for name in (
+        "pr-gate.yml",
+        "codeql.yml",
+        "security.yml",
+        "pr-auto-approve-merge.yml",
+        "auto-issue-on-failure.yml",
+    ):
         doc = _load(name)
         for job in doc["jobs"].values():
             for step in job.get("steps") or []:
