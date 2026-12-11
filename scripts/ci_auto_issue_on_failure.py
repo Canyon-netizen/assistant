@@ -34,6 +34,7 @@ except ImportError:
 ISSUE_LABELS = ("bug", "ci-failure", "source:auto")
 IGNORED_EVENTS = frozenset({"pull_request", "pull_request_target"})
 SLUG_RE = re.compile(r"[^a-z0-9]+")
+MATRIX_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 WHITESPACE_RE = re.compile(r"\s+")
 MAX_JOBS_IN_SUMMARY = 10
@@ -54,6 +55,20 @@ def _slugify(text: str, *, default: str = "unknown", max_len: int = 40) -> str:
     if not slug:
         return default
     return slug[:max_len].strip("-") or default
+
+
+def _normalize_job_name_for_fingerprint(job_name: str) -> str:
+    """剥离 job 名尾部的矩阵括号后缀（如 `test (3.11)` -> `test`），若剥离后为空则回退原始值。"""
+    cleaned = _sanitize_text(job_name, max_len=120)
+    stripped = MATRIX_SUFFIX_RE.sub("", cleaned).strip()
+    return stripped or cleaned
+
+
+def _normalize_attempt(run_attempt: str | int | None) -> str:
+    raw = str(run_attempt or "").strip()
+    if raw and PR_NUMBER_RE.fullmatch(raw):
+        return raw
+    return "1"
 
 
 def _safe_run_url(repo: str, run_id: str, raw_url: str) -> str:
@@ -108,19 +123,26 @@ def extract_failed_jobs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def build_fingerprint(workflow_name: str, failed_jobs: list[dict[str, Any]]) -> str:
     """构造稳定去重指纹：<!-- auto-issue-fingerprint:<workflow>:<job>:<sig> -->。"""
     wf_slug = _slugify(workflow_name, default="workflow")
-    primary_job = failed_jobs[0]["name"] if failed_jobs else "workflow"
+    normalized_entries: list[tuple[str, tuple[str, ...]]] = []
+    seen_entries: set[tuple[str, tuple[str, ...]]] = set()
+    for job in failed_jobs:
+        norm_name = _normalize_job_name_for_fingerprint(job.get("name") or "").lower()
+        steps = tuple(sorted(
+            _sanitize_text(step, max_len=120).lower()
+            for step in (job.get("failed_steps") or [])
+        ))
+        key = (norm_name, steps)
+        if key not in seen_entries:
+            seen_entries.add(key)
+            normalized_entries.append(key)
+    normalized_entries.sort()
+    primary_job = normalized_entries[0][0] if normalized_entries else "workflow"
     job_slug = _slugify(primary_job, default="job")
     canonical = {
         "workflow": _sanitize_text(workflow_name, max_len=120).lower(),
         "jobs": [
-            {
-                "name": _sanitize_text(job.get("name") or "", max_len=120).lower(),
-                "steps": sorted(
-                    _sanitize_text(step, max_len=120).lower()
-                    for step in (job.get("failed_steps") or [])
-                ),
-            }
-            for job in failed_jobs
+            {"name": name, "steps": list(steps)}
+            for name, steps in normalized_entries
         ],
     }
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
@@ -128,7 +150,12 @@ def build_fingerprint(workflow_name: str, failed_jobs: list[dict[str, Any]]) -> 
     return f"<!-- auto-issue-fingerprint:{wf_slug}:{job_slug}:{sig} -->"
 
 
-def build_run_marker(run_id: str) -> str:
+def build_run_marker(run_id: str, run_attempt: str | int | None = "1") -> str:
+    attempt = _normalize_attempt(run_attempt)
+    return f"<!-- auto-issue-run:{run_id}:{attempt} -->"
+
+
+def build_legacy_run_marker(run_id: str) -> str:
     return f"<!-- auto-issue-run:{run_id} -->"
 
 
@@ -165,9 +192,17 @@ def find_open_issue_by_fingerprint(client, repo: str, fingerprint: str, *, max_p
     return None
 
 
-def is_run_already_recorded(client, repo: str, issue: dict[str, Any], run_marker: str, *, max_pages: int = 10) -> bool:
+def is_run_already_recorded(
+    client,
+    repo: str,
+    issue: dict[str, Any],
+    run_markers: str | tuple[str, ...] | list[str],
+    *,
+    max_pages: int = 10,
+) -> bool:
+    markers = (run_markers,) if isinstance(run_markers, str) else tuple(run_markers)
     body = issue.get("body") or ""
-    if isinstance(body, str) and run_marker in body:
+    if isinstance(body, str) and any(marker in body for marker in markers):
         return True
     issue_num = issue.get("number")
     if isinstance(issue_num, bool) or not isinstance(issue_num, int) or issue_num <= 0:
@@ -177,7 +212,7 @@ def is_run_already_recorded(client, repo: str, issue: dict[str, Any], run_marker
         max_pages=max_pages,
     )
     return any(
-        isinstance(comment.get("body"), str) and run_marker in comment["body"]
+        isinstance(comment.get("body"), str) and any(marker in comment["body"] for marker in markers)
         for comment in comments
     )
 
@@ -197,19 +232,20 @@ def report_main_failure(
     jobs = client.paginate_list(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", "jobs", max_pages=10)
     failed_jobs = extract_failed_jobs(jobs)
     fingerprint = build_fingerprint(workflow_name, failed_jobs)
-    run_marker = build_run_marker(run_id)
+    attempt = _normalize_attempt(run_attempt)
+    run_marker = build_run_marker(run_id, attempt)
+    dedup_markers = (run_marker, build_legacy_run_marker(run_id)) if attempt == "1" else (run_marker,)
     safe_wf = _sanitize_text(workflow_name, max_len=80) or "Workflow"
     safe_event = _sanitize_text(run_event, max_len=40) or "unknown"
-    safe_attempt = _sanitize_text(run_attempt, max_len=16)
     safe_url = _safe_run_url(repo, run_id, run_url)
     summary_md = format_failure_summary(failed_jobs)
-    attempt_suffix = f" (attempt {safe_attempt})" if safe_attempt else ""
+    attempt_suffix = f" (attempt {attempt})"
 
     existing = find_open_issue_by_fingerprint(client, repo, fingerprint)
     if existing is not None:
         issue_num = existing["number"]
-        if is_run_already_recorded(client, repo, existing, run_marker):
-            return "dedup_skipped", f"Issue #{issue_num} 已记录运行 {run_id}，跳过重复评论"
+        if is_run_already_recorded(client, repo, existing, dedup_markers):
+            return "dedup_skipped", f"Issue #{issue_num} 已记录运行 {run_id} (attempt {attempt})，跳过重复评论"
         comment_body = "\n".join([
             run_marker,
             f"### 主干 `{target_branch}` 再次检测到相同 CI 失败",
@@ -227,7 +263,7 @@ def report_main_failure(
             {"body": comment_body},
         )
         _require_success(status, data)
-        return "commented", f"已向已有 Issue #{issue_num} 追加失败记录 ({run_id})"
+        return "commented", f"已向已有 Issue #{issue_num} 追加失败记录 ({run_id} attempt {attempt})"
 
     primary_job = failed_jobs[0]["name"] if failed_jobs else "workflow"
     title = _sanitize_text(f"ci({target_branch}): {safe_wf} failed ({primary_job})", max_len=120)
@@ -282,8 +318,8 @@ def run_from_env(environ, client=None) -> int:
         if conclusion != "failure":
             print(f"跳过：运行结论为 {conclusion or '<empty>'}，非 failure")
             return 0
-        if head_repo and head_repo.lower() != repo.lower():
-            print(f"跳过：非同仓运行（{head_repo} != {repo}）")
+        if not head_repo or head_repo.lower() != repo.lower():
+            print(f"跳过：缺少或非同仓运行（{head_repo or '<empty>'} != {repo}）")
             return 0
         if not workflow_name or not PR_NUMBER_RE.fullmatch(run_id) or not SHA_RE.fullmatch(head_sha):
             raise GitHubApiError("workflow_run 元数据无效")

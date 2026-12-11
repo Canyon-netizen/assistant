@@ -8,23 +8,34 @@ from scripts import ci_pr_auto_approve_merge as m
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "c2f4071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5a1"
+SHA2 = "d3f5071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5b2"
+SHA3 = "e4f6071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5c3"
+SHA4 = "f5f7071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5d4"
+SHA5 = "16f8071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5e5"
 REPO = "Canyon-netizen/assistant"
 
 
-def pr(*, labels=None, changed_files=1):
+def pr(*, number=11, sha=SHA, labels=None, changed_files=1, include_changed_files=True):
     label_list = [{"name": "ai-approved"}] if labels is None else [{"name": name} for name in labels]
-    return dict(
-        number=11,
+    obj = dict(
+        number=number,
         state="open",
         draft=False,
         author_association="OWNER",
         user={"login": "Canyon-netizen", "type": "User"},
-        node_id="PR_11",
+        node_id=f"PR_{number}",
         labels=label_list,
-        changed_files=changed_files,
         base={"ref": "main", "repo": {"full_name": REPO}},
-        head={"sha": SHA, "repo": {"full_name": REPO, "fork": False}},
+        head={"sha": sha, "repo": {"full_name": REPO, "fork": False}},
     )
+    if include_changed_files:
+        obj["changed_files"] = changed_files
+    return obj
+
+
+def pr_list_item(*, number=11, sha=SHA, labels=None):
+    """模拟真实 GitHub /pulls 列表接口：不返回 changed_files 字段。"""
+    return pr(number=number, sha=sha, labels=labels, include_changed_files=False)
 
 
 def checks():
@@ -59,6 +70,9 @@ class FakeClient:
         open_pulls=None,
         files=None,
         check_runs=None,
+        pr_details_by_num=None,
+        files_by_num=None,
+        check_runs_by_sha=None,
     ):
         self.responses = list(responses)
         self.reviews = list(reviews)
@@ -69,9 +83,18 @@ class FakeClient:
         self.open_pulls = [pr()] if open_pulls is None else list(open_pulls)
         self.files = [{"filename": "core/paper_scoring.py"}] if files is None else list(files)
         self.check_runs = checks() if check_runs is None else list(check_runs)
+        self.pr_details_by_num = dict(pr_details_by_num or {})
+        self.files_by_num = dict(files_by_num or {})
+        self.check_runs_by_sha = dict(check_runs_by_sha or {})
 
     def request_json(self, method, path, payload=None):
         self.calls.append((method, path, payload))
+        if method == "GET" and self.pr_details_by_num:
+            parts = path.strip("/").split("/")
+            if len(parts) == 5 and parts[0] == "repos" and parts[3] == "pulls" and parts[4].isdigit():
+                num = int(parts[4])
+                if num in self.pr_details_by_num:
+                    return 200, self.pr_details_by_num[num], {}
         return self.responses.pop(0)
 
     def paginate_list(self, path, item_key=None, max_pages=10):
@@ -79,8 +102,16 @@ class FakeClient:
         if "/reviews" in path:
             return self.reviews
         if "/files" in path:
+            if self.files_by_num:
+                num = int(path.split("/pulls/")[1].split("/")[0])
+                if num in self.files_by_num:
+                    return self.files_by_num[num]
             return self.files
         if "/check-runs" in path:
+            if self.check_runs_by_sha:
+                sha = path.split("/commits/")[1].split("/")[0]
+                if sha in self.check_runs_by_sha:
+                    return self.check_runs_by_sha[sha]
             return self.check_runs
         if "/jobs" in path:
             return checks()
@@ -125,6 +156,8 @@ def test_workflow_contract():
         "ai-approved",
         "auto-merge",
         "draft == false",
+        "head.repo.fork == false",
+        "head.repo.full_name == github.repository",
     ):
         assert snippet in cond, f"job if 条件缺少 {snippet}"
     assert job["permissions"] == dict(
@@ -138,6 +171,8 @@ def test_workflow_contract():
     for env_key in ("PR_EVENT_ACTION", "PR_EVENT_NUMBER", "PR_EVENT_HEAD_SHA", "PR_EVENT_LABEL_NAME"):
         assert env_key in run["env"]
     script = (ROOT / "scripts/ci_pr_auto_approve_merge.py").read_text(encoding="utf-8")
+    assert "ai-approved" in text and "auto-merge" in text
+    assert "绝不能绕过" in text and "绝不能绕过" in script
     for forbidden in ("delete-branch", "git/refs/heads"):
         assert forbidden not in text + script
     assert "import subprocess" not in script and "urlopen" not in script
@@ -292,21 +327,33 @@ def test_review_threads_resolved_paginated_and_fail_closed():
         (".github/dependabot.yml", True),
         ("scripts/ci_pr_auto_approve_merge.py", True),
         ("scripts/ci_auto_issue_on_failure.py", True),
+        ("scripts/write_source_manifest.py", True),
         ("packaging/macos/Info.plist", True),
         ("scripts/release/release.py", True),
         ("scripts/installer/install_log.py", True),
         ("install.sh", True),
         ("app/backend/security.py", True),
         ("app/backend/openai_auth_api.py", True),
+        ("app/backend/assets_api.py", True),
         ("core/agent_permissions.py", True),
         ("sandbox/runner.py", True),
         ("harness/packages/credentials/index.ts", True),
+        ("harness/packages/host/nexus-bridge/src/proxy.ts", True),
+        ("harness/apps/desktop/scripts/notarize.mjs", True),
+        ("harness/apps/desktop/windows-signing/sign.ps1", True),
+        ("harness/apps/desktop/installer/nsis.nsh", True),
+        ("harness/apps/desktop/packaging/dmg.json", True),
+        ("harness/apps/desktop/publishing/upload.mjs", True),
+        ("harness/apps/desktop/electron-builder.config.mjs", True),
+        ("harness/apps/desktop/electron-builder.config.d.mts", True),
+        ("harness/apps/desktop/src/oauth_client.ts", True),
         ("agents/bridge/oauth_store.py", True),
         ("../escape.py", True),
         ("", True),
         ("core/paper_scoring.py", False),
         ("core/token_efficiency.py", False),
         ("app/backend/server.py", False),
+        ("harness/apps/desktop/src/ui_theme.ts", False),
         ("tests/ci/test_pr_auto_approve_merge.py", False),
         ("agents/tests/test_auth.py", False),
         ("docs/dev/security-whitepaper.md", False),
@@ -331,7 +378,133 @@ def test_find_high_risk_paths_renames_and_incomplete_listing():
         m.find_high_risk_paths([{"filename": "core/foo.py"}], expected_count=5)
 
     with pytest.raises(m.GitHubApiError, match="为空"):
-        m.find_high_risk_paths([])
+        m.find_high_risk_paths([], expected_count=1)
+
+    for invalid_count in (None, True, False, 0, -2, "1"):
+        with pytest.raises(m.GitHubApiError, match="changed_files"):
+            m.find_high_risk_paths([{"filename": "core/foo.py"}], expected_count=invalid_count)
+
+
+def test_workflow_run_backfills_pr_detail_for_changed_files_and_guards_sha(monkeypatch):
+    from unittest.mock import Mock
+    close_hook = Mock(return_value=("no_linked_issues", "无同仓关联 Issue"))
+    release_hook = Mock(return_value=("skipped", "版本未递增"))
+    monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
+
+    env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
+    )
+
+    # 1) 真实列表接口不含 changed_files：自动补拉单 PR 详情并放行
+    list_item = pr_list_item(number=11, sha=SHA)
+    assert "changed_files" not in list_item
+    detail_ok = pr(number=11, sha=SHA, changed_files=1)
+    client_ok = FakeClient(
+        responses=[(200, {}, {}), (200, {"merged": True}, {})],
+        open_pulls=[list_item],
+        pr_details_by_num={11: detail_ok},
+    )
+    assert m.run_from_env(env, client_ok) == 0
+    assert ("GET", f"/repos/{REPO}/pulls/11", None) in client_ok.calls
+    assert any(c[0] == "PUT" and c[1].endswith("/pulls/11/merge") for c in client_ok.calls)
+
+    # 2) 回查详情时 head.sha 已变化：严格 fail-closed 阻断（返回 1，无写操作）
+    detail_stale = pr(number=11, sha=SHA2, changed_files=1)
+    client_stale = FakeClient(
+        open_pulls=[pr_list_item(number=11, sha=SHA)],
+        pr_details_by_num={11: detail_stale},
+    )
+    assert m.run_from_env(env, client_stale) == 1
+    assert not any(c[0] in {"POST", "PUT"} for c in client_stale.calls)
+
+    # 3) 回查详情声明 changed_files=3 但 /files 仅返回 1 条：严格 fail-closed 阻断
+    detail_incomplete = pr(number=11, sha=SHA, changed_files=3)
+    client_incomplete = FakeClient(
+        open_pulls=[pr_list_item(number=11, sha=SHA)],
+        pr_details_by_num={11: detail_incomplete},
+        files=[{"filename": "core/paper_scoring.py"}],
+    )
+    assert m.run_from_env(env, client_incomplete) == 1
+    assert not any(c[0] in {"POST", "PUT"} for c in client_incomplete.calls)
+
+
+def test_catchup_sweep_merges_queued_ready_prs_and_skips_ineligible(monkeypatch):
+    from unittest.mock import Mock
+    close_hook = Mock(return_value=("no_linked_issues", "无同仓关联 Issue"))
+    release_hook = Mock(return_value=("skipped", "版本未递增"))
+    monkeypatch.setattr(m, "close_linked_issues_for_merged_pr", close_hook)
+    monkeypatch.setattr(m, "maybe_trigger_release_for_main", release_hook)
+
+    # PR #11 为本次触发目标；#22/#26 为被并发顶掉遗留的就绪 PR（列表无 changed_files）；
+    # #23 存在 pending 必检；#24 缺 ai-approved；#25 命中高风险路径
+    pr11 = pr_list_item(number=11, sha=SHA)
+    pr22 = pr_list_item(number=22, sha=SHA2)
+    pr23 = pr_list_item(number=23, sha=SHA3)
+    pr24 = pr_list_item(number=24, sha=SHA4, labels=["auto-merge"])
+    pr25 = pr_list_item(number=25, sha=SHA5)
+    pr26 = pr_list_item(number=26, sha="27f9071a09ab1e44ce5dc5d60a9a9129fbe80049f1c972e9c4db31d15c73c5f6")
+
+    pending_for_23 = checks() + [dict(id=99, name=m.REQUIRED_PR_GATE_CHECKS[0], status="in_progress")]
+    client = FakeClient(
+        responses=[
+            # PR #11 approve + merge
+            (200, {}, {}), (200, {"merged": True}, {}),
+            # PR #22 approve + merge
+            (200, {}, {}), (200, {"merged": True}, {}),
+            # PR #25 high-risk needs-human label
+            (200, [{"name": "needs-human"}], {}),
+            # PR #26 approve + merge
+            (200, {}, {}), (200, {"merged": True}, {}),
+        ],
+        open_pulls=[pr11, pr22, pr23, pr24, pr25, pr26],
+        pr_details_by_num={
+            11: pr(number=11, sha=SHA, changed_files=1),
+            22: pr(number=22, sha=SHA2, changed_files=1),
+            25: pr(number=25, sha=SHA5, changed_files=1),
+            26: pr(number=26, sha=pr26["head"]["sha"], changed_files=1),
+        },
+        check_runs_by_sha={
+            SHA: checks(),
+            SHA2: checks(),
+            SHA3: pending_for_23,
+            SHA5: checks(),
+            pr26["head"]["sha"]: checks(),
+        },
+        files_by_num={
+            11: [{"filename": "core/a.py"}],
+            22: [{"filename": "core/b.py"}],
+            25: [{"filename": "harness/apps/desktop/windows-signing/sign.ps1"}],
+            26: [{"filename": "core/c.py"}],
+        },
+    )
+    env = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_NAME="workflow_run",
+        WORKFLOW_RUN_EVENT="pull_request",
+        WORKFLOW_RUN_CONCLUSION="success",
+        WORKFLOW_RUN_ID="47273324205",
+        WORKFLOW_RUN_HEAD_SHA=SHA,
+    )
+    assert m.run_from_env(env, client) == 0
+
+    merged_paths = [c[1] for c in client.calls if c[0] == "PUT" and c[1].endswith("/merge")]
+    assert merged_paths == [
+        f"/repos/{REPO}/pulls/11/merge",
+        f"/repos/{REPO}/pulls/22/merge",
+        f"/repos/{REPO}/pulls/26/merge",
+    ]
+    label_posts = [c for c in client.calls if c[0] == "POST" and c[1].endswith("/labels")]
+    assert label_posts == [
+        ("POST", f"/repos/{REPO}/issues/25/labels", {"labels": ["needs-human"]}),
+    ]
+    assert close_hook.call_count == 3
+    assert release_hook.call_count == 3
 
 
 def test_high_risk_blocks_and_labels_needs_human_idempotently(capsys):
@@ -430,7 +603,9 @@ def test_entrypoint(event, extra_env, needs_get_pr, monkeypatch):
     responses = ([(200, pr(), {})] if needs_get_pr else []) + [(200, {}, {}), (200, {"merged": True}, {})]
     client = FakeClient(responses)
     assert m.run_from_env(env, client) == 0
-    assert client.calls[-1][2] == {"sha": SHA, "merge_method": "squash"}
+    merge_calls = [c for c in client.calls if c[0] == "PUT" and c[1].endswith("/merge")]
+    assert len(merge_calls) == 1
+    assert merge_calls[0][2] == {"sha": SHA, "merge_method": "squash"}
     close_hook.assert_called_once_with(client, REPO, 11, base_branch="main")
     hook.assert_called_once_with(client, REPO, base_branch="main")
 

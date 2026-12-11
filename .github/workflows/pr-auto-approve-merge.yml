@@ -1,5 +1,8 @@
 name: PR Auto Approve & Merge
 
+# 标签语义说明：
+# - `ai-approved` 是唯一的自动审批放行必要标签；
+# - `auto-merge` 仅用于重触发工作流，绝不能绕过 `ai-approved` 门槛。
 on:
   workflow_run:
     workflows: ["PR Gate"]
@@ -26,7 +29,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
-      || (github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && (github.event.action == 'ready_for_review' || (github.event.action == 'labeled' && (github.event.label.name == 'ai-approved' || github.event.label.name == 'auto-merge'))))
+      || (github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.head.repo.fork == false && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action == 'ready_for_review' || (github.event.action == 'labeled' && (github.event.label.name == 'ai-approved' || github.event.label.name == 'auto-merge'))))
     permissions:
       actions: write
       checks: read
