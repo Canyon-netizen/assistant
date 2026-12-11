@@ -422,7 +422,7 @@ class TestSkillAutoDiscovery:
         assert has_run_function(module), f"{skill_name} 缺少 run 函数"
 
     @pytest.mark.parametrize("skill_name", SKILL_MODULES)
-    def test_skill_call_run(self, skill_name: str):
+    def test_skill_call_run(self, skill_name: str, tmp_path: Path):
         """测试 skill.run() 可调用：外部边界被 mock 掉，调用本身要么返回结构化结果，
         要么按 EXPECTED_INPUT_ERRORS 明确拒绝非法入参。
 
@@ -431,6 +431,15 @@ class TestSkillAutoDiscovery:
         module = import_skill_module(skill_name)
         run_func = module.run
         params = build_run_params(module, run_func)
+        if skill_name in {"parquet_meta", "parquet_ops"}:
+            pa = pytest.importorskip("pyarrow")
+            pq = pytest.importorskip("pyarrow.parquet")
+            source = tmp_path / "sample.parquet"
+            pq.write_table(pa.table({"id": [1]}), source)
+            params["path"] = str(source)
+        elif skill_name == "latex_render":
+            pytest.importorskip("matplotlib")
+            params.update(latex="x^2 + 1", engine="mathtext", out_dir=str(tmp_path))
 
         expected = EXPECTED_INPUT_ERRORS.get(skill_name)
         defect = KNOWN_SKILL_DEFECTS.get(skill_name)
@@ -459,6 +468,12 @@ class TestSkillAutoDiscovery:
             raise failure
 
         assert result is not None, f"{skill_name} run() 返回 None"
+        if skill_name in {"parquet_meta", "parquet_ops"}:
+            assert result["total_rows"] == 1
+        elif skill_name == "latex_render":
+            rendered = Path(result["path"])
+            assert rendered.parent == tmp_path
+            assert rendered.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
         assert not isinstance(result, MagicMock), f"{skill_name} run() 返回了未还原的 MagicMock"
         assert _result_is_structured(result), \
             f"{skill_name} run() 返回类型不支持: {type(result)}"
