@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.backend import assets_api
 from app.backend.assets_api import register_assets_routes
 from core.assets import (
     AssetConflictError,
@@ -316,6 +319,12 @@ def test_extraction_from_chat_and_task_envelope_and_http_api(tmp_path):
     assert r_exp.status_code == 200
     assert r_exp.json()["export"]["filename"].startswith(".codex/skills/")
 
+    explicit_dir = tmp_path / "explicit_export"
+    r_write = client.post(f"/api/assets/skill/{aid}/export", headers=headers,
+                          json={"target": "skill_md", "target_dir": str(explicit_dir)})
+    assert r_write.status_code == 200
+    assert (explicit_dir / "SKILL.md").is_file()
+
 
 def test_workflow_patch_syncs_steps_windows_fallback_and_crlf_auto_detection(tmp_path, monkeypatch):
     """回归：Workflow UI 编辑正文后可再次校验发布、Windows 无 dir_fd 回退路径、CRLF/YAML --- 自动识别与导出收口。"""
@@ -390,17 +399,34 @@ def test_workflow_patch_syncs_steps_windows_fallback_and_crlf_auto_detection(tmp
     with pytest.raises(AssetSecurityError):
         preview_import_file(sym, allowed_roots=[win_out])
 
-    # 4) 默认导出接口拒绝直接写入仓库根目录
+    # 4) 默认导出只允许技能与导出目录，不随测试运行位置变化。
+    home = tmp_path / "home"
+    app_data = tmp_path / "data"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(assets_api, "data_root", lambda: app_data)
+    blocked_file = home / ".codex" / "other_output" / "SKILL.md"
+    blocked_file.parent.mkdir(parents=True)
+    blocked_file.write_text("existing fixture", encoding="utf-8")
     app = FastAPI()
     register_assets_routes(app, store=win_store)
     client = TestClient(app, base_url="http://127.0.0.1:7860")
-    repo_root = str(importers.Path(__file__).resolve().parents[2])
-    r_denied = client.post(
-        f"/api/assets/skill/{win_id}/export",
-        headers={"Origin": "http://127.0.0.1:7860"},
-        json={"target": "skill_md", "target_dir": repo_root, "overwrite": False},
-    )
+    endpoint = f"/api/assets/skill/{win_id}/export"
+    headers = {"Origin": "http://127.0.0.1:7860"}
+
+    r_denied = client.post(endpoint, headers=headers, json={
+        "target": "skill_md", "target_dir": str(blocked_file.parent),
+    })
     assert r_denied.status_code == 403
+    assert blocked_file.read_text(encoding="utf-8") == "existing fixture"
+
+    r_cli = client.post(endpoint, headers=headers, json={"target": "codex_cli", "target_dir": str(home)})
+    assert r_cli.status_code == 200
+    assert (home / ".codex" / "skills" / win_id / "SKILL.md").is_file()
+
+    export_dir = app_data / "exports"
+    r_export = client.post(endpoint, headers=headers, json={"target": "skill_md", "target_dir": str(export_dir)})
+    assert r_export.status_code == 200
+    assert (export_dir / "SKILL.md").is_file()
 
 
 def test_b7_m1_true_dry_run_receipt_and_semantic_extraction(tmp_path):

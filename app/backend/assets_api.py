@@ -70,6 +70,32 @@ def _default_cli_scan_roots() -> List[Path]:
     ]
 
 
+def _default_export_roots(target_dir: Path, files: List[Dict[str, Any]], exports_root: Path) -> List[Path]:
+    home = Path.home()
+    project_root = Path(__file__).resolve().parents[2]
+    cli_roots = [home / name for name in (".claude", ".codex", ".gemini", ".agents")]
+    project_skills = [project_root / ".agents" / "skills", project_root / "agent_skills"]
+
+    # 保留 CLI 配置目录作为安全遍历的起点，以便检查子目录符号链接并创建缺失的 skills 目录。
+    scopes = [(root / "skills", root) for root in cli_roots]
+    scopes.append((home / ".gemini" / "config" / "skills", home / ".gemini"))
+    scopes.extend((root, root) for root in [*project_skills, exports_root])
+    scopes += [(root.resolve() / directory.relative_to(root), root) for directory, root in scopes]
+
+    allowed = []
+    for entry in files:
+        destination = target_dir / entry["relpath"]
+        root = next(
+            (root for directory, root in scopes
+             if destination != directory and destination.is_relative_to(directory)),
+            None,
+        )
+        if root is None:
+            raise AssetSecurityError("路径超出允许目录")
+        allowed.append(root)
+    return list(dict.fromkeys(allowed))
+
+
 class PreviewImportRequest(BaseModel):
     content: str = Field(..., min_length=1, max_length=524288)
     kind: Literal["auto", "skill", "workflow"] = "auto"
@@ -625,21 +651,14 @@ def register_assets_routes(
             )
             written_paths: List[str] = []
             if req.target_dir:
-                project_root = Path(__file__).resolve().parents[2]
-                exports_root = data_root() / "exports"
+                exports_root = Path(os.path.abspath(data_root() / "exports"))
                 candidate_dir = Path(os.path.abspath(Path(req.target_dir).expanduser()))
-                if candidate_dir == exports_root.resolve() or candidate_dir.is_relative_to(exports_root.resolve()):
+                allowed = (
+                    list(allowed_scan_roots) if allowed_scan_roots is not None
+                    else _default_export_roots(candidate_dir, bundle["files"], exports_root)
+                )
+                if candidate_dir.is_relative_to(exports_root) or candidate_dir.is_relative_to(exports_root.resolve()):
                     exports_root.mkdir(parents=True, exist_ok=True)
-                allowed = [
-                    Path.home() / ".claude",
-                    Path.home() / ".codex",
-                    Path.home() / ".gemini",
-                    project_root / ".agents" / "skills",
-                    project_root / "agent_skills",
-                    exports_root,
-                ]
-                if allowed_scan_roots is not None:
-                    allowed = list(allowed_scan_roots)
                 written_paths = await asyncio.to_thread(
                     write_exported_files,
                     bundle,
