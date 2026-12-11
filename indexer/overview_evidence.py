@@ -112,6 +112,16 @@ def select_overview_evidence(retriever,query,hits,paper_scope,section='',exclude
         if hit.get('chunk_id') not in seen and hit.get('chunk_id') not in skipped:
             selected.append(dict(hit,score=None,score_basis='overview_allocation',overview_role='query'))
             seen.add(hit.get('chunk_id'))
+    # Preserve query matches before filling unused slots with local structure.
+    for row in intros:
+        if len(selected) >= limit:
+            break
+        take(row, 'opening')
+    for row in rows:
+        if len(selected) >= limit:
+            break
+        if _section(row[3]) in ('conclusion', 'conclusions', '结论', '总结') and row[3] not in checklist_sections:
+            take(row, 'conclusion')
     provided=['opening']+(['contribution'] if any(h['overview_role']=='contribution' for h in selected) else [])+(['limitations'] if any(h['overview_role']=='limitations' for h in selected) else [])
     return selected,{'state':'used','requested_roles':requested,'provided_roles':provided,
         'missing_roles':[role for role in requested if role not in provided],
