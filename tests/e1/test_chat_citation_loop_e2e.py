@@ -42,7 +42,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-REAL_DB = ROOT / "memory_store" / "papers.db"
 REAL_DB_MD5 = "a26e119355570fd97524b720ea72858b"
 """真库指纹（2026-10-06 补完会议源摘要 + 重建索引后重取的基线）。
 
@@ -252,6 +251,7 @@ def chat_env(request, tmp_path_factory):
 
     data_dir = tmp_path_factory.mktemp("chat_e2e")
     if request.param == "snapshot":
+        request.getfixturevalue("session_real_db_fingerprint")
         db_path = request.getfixturevalue("real_library_snapshot")
     else:
         db_path = data_dir / "papers.db"
@@ -438,7 +438,7 @@ def test_库里没有的词要说没命中_不能编(chat_env):
 
 # ── 真库没被动过 ────────────────────────────────────────────────
 
-def _describe_real_db(db: Path = REAL_DB) -> str:
+def _describe_real_db(db: Path) -> str:
     """把真库现状（表集合 + 每张表行数）拼成一段可读文本。
 
     ⚠ 这里用的是 `mode=ro` 的 URI 连接，**不是** `db.connect()`。
@@ -507,11 +507,11 @@ def _fingerprint(db: Path):
 
 
 @pytest.fixture(scope="session")
-def session_real_db_fingerprint():
-    """session 开始取真库指纹，session 结束比对 —— **不依赖任何常量**。"""
-    before = _fingerprint(REAL_DB)
-    yield (before, None)
-    after = _fingerprint(REAL_DB)
+def session_real_db_fingerprint(real_library_evidence: Path):
+    """在首次使用选定快照前记录主库和 WAL 指纹，会话结束时比对。"""
+    before = _fingerprint(real_library_evidence)
+    yield real_library_evidence
+    after = _fingerprint(real_library_evidence)
     # fixture 的 teardown 里做断言是有效的（pytest 记为 error/failure）
     assert after == before, (
         f"本次 pytest 会话内真库被改了：\n"
@@ -520,12 +520,13 @@ def session_real_db_fingerprint():
         f"  -wal      {before[1]} -> {after[1]}"
         f"{'  ← 未变' if before[1] == after[1] else '  ← 变了（提交还留在侧车里，主库尚未 checkpoint）'}\n"
         f"这说明**某个用例写库了**，不是「基线过期」。\n"
-        f"取证：先看 {REAL_DB} 的 mtime，再比对表集合与行数：\n"
-        f"{_describe_real_db()}\n"
+        f"取证：先看 {real_library_evidence} 的 mtime，再比对表集合与行数：\n"
+        f"{_describe_real_db(real_library_evidence)}\n"
         f"常见来源：某个 fixture 用了默认 db_path 而不是临时库。"
     )
 
 
+@pytest.mark.real_library
 def test_本会话内真库没被任何用例改动(session_real_db_fingerprint):
     """**这条才是「测试不改真库」的守门人**，且不依赖任何常量。
 
@@ -586,7 +587,7 @@ def test_指纹能看见_wal里尚未落盘的写入(tmp_path):
 
 
 @pytest.mark.real_library
-def test_真库指纹与基线一致(real_library_evidence):
+def test_真库指纹与基线一致(session_real_db_fingerprint):
     """真库 == **已记录的某个版本**（常量在上方，附变更历史与备份位置）。
 
     这条不是「测试没写库」的证明（那是上面那条），
@@ -601,13 +602,14 @@ def test_真库指纹与基线一致(real_library_evidence):
     2026-10-03 那次判红就是因为这里只报一句「真库被改了」，
     从判红到定位到 `db.connect()` 白花了三轮取证。
     """
-    got = hashlib.md5(real_library_evidence.read_bytes()).hexdigest()
+    source = session_real_db_fingerprint
+    got = hashlib.md5(source.read_bytes()).hexdigest()
     assert got == REAL_DB_MD5, (
         f"真库与基线不一致！基线 {REAL_DB_MD5}，实际 {got}。\n"
         f"先分清是**哪一类**：\n"
         f"  · 合法维护（重建索引等）→ 更新常量，并在上方 docstring 写清\n"
         f"    日期、原因、备份路径（本项目要求备份可原样还原）\n"
         f"  · 测试写库 → 那是 bug，见 test_本会话内真库没被任何用例改动\n"
-        f"出处是 memory_store/papers.db。\n"
-        f"{_describe_real_db()}"
+        f"快照路径：{source}\n"
+        f"{_describe_real_db(source)}"
     )
