@@ -11,9 +11,7 @@ name: Release
 #
 # ⚠ 三个平台的**验证程度不同**，第一次跑请对照看：
 #
-#   macOS   —— **已验证**。2026-10-01 在 M4 Pro 上实跑：
-#             build_app.sh 产出 dist/ResearchAssistant.app，
-#             dmg_build.sh 能越过「找不到 app」并走到 hdiutil create。
+#   macOS   —— Electron DMG 必须通过 hdiutil verify 才会上传。
 #   Windows —— 在 CI 构建便携 ZIP 与 Inno Setup 安装包。
 #   Linux   —— **未验证**。AppImage 依赖下载 appimagetool，
 #             脚本自带 tar 兜底，但没在 Linux 上跑过
@@ -107,6 +105,7 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-pnpm-11-
 
       - name: Build (macOS)
+        id: macos-build
         if: matrix.platform == 'macos'
         shell: bash
         env:
@@ -121,12 +120,10 @@ jobs:
           APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' packaging/macos/Info.plist)"
           TAG="${INPUT_TAG:-$REF_NAME}"
           VERSION="${TAG#v}"
-          bash packaging/macos/build_electron_app.sh || {
-            echo "::warning::Electron DMG 构建失败，回退打包无头 .app tar.gz"
-            test -d "dist/${APP_NAME}.app" && tar -czf "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" -C dist "${APP_NAME}.app" || true
-          }
-          test -f "dist/${APP_NAME}-${VERSION}-mac-arm64.dmg" -o -f "dist/${APP_NAME}-${VERSION}-macos-app.tar.gz" \
-            || { echo "未产出 macOS 安装包产物"; exit 1; }
+          bash packaging/macos/build_electron_app.sh
+          dmg="dist/${APP_NAME}-${VERSION}-mac-arm64.dmg"
+          test -f "$dmg" || { echo "未产出通过校验的 macOS 安装包"; exit 1; }
+          printf 'dmg=%s\n' "$dmg" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node (Windows)
         if: matrix.platform == 'windows'
@@ -247,16 +244,24 @@ jobs:
             ls -la dist/ || true
           }
 
+      - name: Collect verified macOS installer
+        if: matrix.platform == 'macos' && steps.macos-build.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: researchassistant-${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 14
+          path: ${{ steps.macos-build.outputs.dmg }}
+
       - name: Collect artifacts
-        # 安装包编译失败时，仍上传已经生成的便携 ZIP。
-        if: ${{ !cancelled() }}
+        # Windows 安装包编译失败时，仍上传已经生成的便携 ZIP。
+        if: ${{ !cancelled() && matrix.platform != 'macos' }}
         uses: actions/upload-artifact@v7
         with:
           name: researchassistant-${{ matrix.platform }}
           if-no-files-found: warn
           retention-days: 14
           path: |
-            dist/*.dmg
             dist/*.exe
             dist/*.msi
             dist/*.AppImage
