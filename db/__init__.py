@@ -87,6 +87,11 @@ def _resolve_default_db() -> str:
     return os.environ.get("PAPERS_DB") or str(data_path("papers.db"))
 
 
+def existing_database_uri(path: str | Path) -> str:
+    """以读写模式打开已有文件。SQLite 可以打开 WAL，但不会创建缺失的主库。"""
+    return Path(path).resolve().as_uri() + "?mode=rw"
+
+
 def connect(db_path: Optional[str] = None, ensure_schema: bool = True, *,
             require_existing: bool = False) -> sqlite3.Connection:
     """连接论文库。require_existing=True 时禁止创建新库文件。
@@ -101,21 +106,24 @@ def connect(db_path: Optional[str] = None, ensure_schema: bool = True, *,
     用 `(realpath, st_ino, schema_ver)` 缓存跳过重复 `executescript(schema.sql)`。
     """
     resolved = _resolve_default_db() if db_path is None else str(db_path)
-    if require_existing:
-        resolved = Path(resolved).resolve().as_uri() + "?mode=rw"
     is_special = resolved == ":memory:" or resolved.startswith("file:")
+    if is_special and require_existing:
+        raise ValueError("require_existing 需要本地数据库文件路径")
     pre_key: Optional[Tuple[str, int, int]] = None
-    schema_ver = _schema_ver()
+    schema_ver = _schema_ver() if ensure_schema else 0
     if not is_special:
-        Path(resolved).parent.mkdir(parents=True, exist_ok=True)
-        try:
-            st = os.stat(resolved)
-            if st.st_size > 0:
-                pre_key = (os.path.realpath(resolved), int(st.st_ino), schema_ver)
-        except OSError:
-            pre_key = None
+        if not require_existing:
+            Path(resolved).parent.mkdir(parents=True, exist_ok=True)
+        if ensure_schema:
+            try:
+                st = os.stat(resolved)
+                if st.st_size > 0:
+                    pre_key = (os.path.realpath(resolved), int(st.st_ino), schema_ver)
+            except OSError:
+                pre_key = None
 
-    conn = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0, uri=require_existing)
+    target = existing_database_uri(resolved) if require_existing else resolved
+    conn = sqlite3.connect(target, timeout=_BUSY_TIMEOUT_MS / 1000.0, uri=require_existing)
     try:
         conn.execute("PRAGMA busy_timeout = %d" % _BUSY_TIMEOUT_MS)
         conn.execute("PRAGMA foreign_keys = ON")

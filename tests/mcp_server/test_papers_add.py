@@ -154,7 +154,8 @@ def test_add_opens_and_closes_its_own_schema_enabled_write_connection(add_sessio
     tracker = TrackConnect(paper_add.db.connect)
     monkeypatch.setattr(paper_add.db, "connect", tracker)
     assert service.papers_add(arxiv_id="2610.26994")["status"] == "added"
-    assert tracker.calls == [((str(library["papers_db"].resolve()),), {"ensure_schema": True})]
+    assert tracker.calls == [((str(library["papers_db"].resolve()),),
+                              {"ensure_schema": True, "require_existing": True})]
     for conn in tracker.connections:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             conn.execute("SELECT 1")

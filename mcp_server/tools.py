@@ -70,7 +70,7 @@ def papers_add(papers_db, added_at, arxiv_id: str | None = None,
         if parsed is None:
             raise ToolError("arxiv_id 无效：请提供一个 arXiv 编号或 arXiv 网址")
         arxiv_id = parsed["normalized"]
-    with paper_add.read_library(papers_db) as conn:
+    with paper_add.read_library(papers_db, require_existing=True) as conn:
         if title is not None:
             candidate, candidates = _title_add_candidate(conn, title)
             if candidate is None:
@@ -89,7 +89,7 @@ def papers_add(papers_db, added_at, arxiv_id: str | None = None,
     if len(added_at) >= 20:
         raise ToolError("本会话每小时最多添加 20 篇，请稍后再试")
     try:
-        result = paper_add.add_arxiv_paper(arxiv_id, db_path=papers_db)
+        result = paper_add.add_arxiv_paper(arxiv_id, db_path=papers_db, require_existing=True)
     except LookupError as exc:
         raise ToolError(str(exc)) from exc
     result = dict(result)

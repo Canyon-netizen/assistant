@@ -250,8 +250,9 @@ def test_库坏了不抛异常也不谎报精确(tmp_path):
     这是 2026-10-02 已经修过一次的老病（`except: return True`）——
     批量化是新的接线点 ⇒ 同一条纪律要在**新**的口子上再钉一次。
     """
-    bad = str(tmp_path / "not-a-library.db")
-    r = PaperRetriever(db_path=bad)
+    bad = tmp_path / "no-fts.db"
+    sqlite3.connect(bad).close()
+    r = PaperRetriever(db_path=str(bad))
     got = r._matched_exactly_bulk("attention", [1, 2, 3])
     assert got == set(), "判不出来却报成精确命中 ⇒ 谎报高精度"
     assert r._fts_error, "查不了却没有留下痕迹（`_fts_error` 为空）"

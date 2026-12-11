@@ -182,14 +182,26 @@ describe('keyed toolview hole through the real machinery', () => {
     const tool = 'mcp__nexus_research__papers_search'
     const b = await bench([
       toolResult(3, 'scoped-search', tool, '{}', { content: [{ type: 'text', text: output }] }),
-      toolResult(4, 'unscoped-search', tool, '{}', { content: [{ type: 'text', text: '{"items":[]}' }] }),
+      toolResult(4, 'empty-library', tool, '{}', { content: [{ type: 'text', text: '{"items":[],"search_status":{"state":"empty_library","message":"本机论文库还没有论文。"}}' }] }),
       toolResult(5, 'other-provider', 'mcp__another__papers_search', '{}', { content: [{ type: 'text', text: output }] }),
+      toolResult(6, 'unavailable-index', tool, '{}', { content: [{ type: 'text', text: '{"items":[],"search_status":{"state":"no_index","message":"正文索引缺失或为空。"}}' }] }),
+      toolResult(7, 'metadata-unavailable', tool, '{}', { content: [{ type: 'text', text: '{"items":[],"search_status":{"state":"metadata_unavailable","message":"题名和摘要索引不完整。"}}' }] }),
+      toolResult(8, 'search-unavailable', tool, '{}', { content: [{ type: 'text', text: '{"items":[],"search_status":{"state":"search_unavailable","message":"本机论文检索暂不可用。"}}' }] }),
+      toolResult(9, 'unavailable-library', tool, '{}', {
+        content: [{ type: 'text', text: '论文库文件不存在。请恢复已配置的论文库，或导入论文后重试。' }],
+        isError: true,
+      }),
     ])
     try {
       const view = b.runtime.renderRoot()
-      expect(view.getByText('Paper search')).toBeTruthy()
+      expect(view.getAllByText('Paper search')).toHaveLength(6)
       expect(view.getByText('Selected 4 papers · Matched 1 · Missing 1')).toBeTruthy()
-      expect(view.getAllByText('Tool call')).toHaveLength(2)
+      expect(view.getByText('Paper library is empty')).toBeTruthy()
+      expect(view.getByText('Full-text index unavailable')).toBeTruthy()
+      expect(view.getByText('Title and abstract index incomplete')).toBeTruthy()
+      expect(view.getByText('Search status unavailable')).toBeTruthy()
+      expect(view.getByText('论文库文件不存在。请恢复已配置的论文库，或导入论文后重试。')).toBeTruthy()
+      expect(view.getByText('Tool call')).toBeTruthy()
       const row = view.container.querySelector('[data-tool="' + tool + '"]')
       expect(row).not.toBeNull()
       if (row) {

@@ -13,7 +13,7 @@ const matched = '2610.00101v1'
 const opening = '2610.00102v1'
 const missing = '2610.00103v9'
 
-async function scopedSearchSession(): Promise<string> {
+async function scopedSearchSession(indexAvailable: boolean): Promise<string> {
   await using fixture = await openSyntheticSession('nexus-paper-scope-source')
   const { session } = fixture
   const callId = brandString<ToolCallId>('nexus-paper-scope-call')
@@ -35,16 +35,24 @@ async function scopedSearchSession(): Promise<string> {
   const call = session.append('tool/call', { callId, name: TOOL, arguments: args, turn: 1, step: 1 })
   const result = {
     items: [
-      { paper_id: matched, title: 'Benchmark evaluation', section: 'Evaluation', why: 'Five trials were run.',
-        score: 0.7, year: 2026, user_state: {}, evidence_kind: 'query_match' },
+      ...(indexAvailable ? [{
+        paper_id: matched, title: 'Benchmark evaluation', section: 'Evaluation', why: 'Five trials were run.',
+        score: 0.7, year: 2026, user_state: {}, evidence_kind: 'query_match',
+      }] : []),
       { paper_id: opening, title: 'Background methods', section: 'Introduction', why: 'The introduction describes prior work.',
         score: 0, year: 2026, user_state: {}, evidence_kind: 'opening_excerpt' },
     ],
     scope: { papers: [
-      { paper_id: matched, status: 'matched' },
+      { paper_id: matched, status: indexAvailable ? 'matched' : 'no_excerpt' },
       { paper_id: opening, status: 'opening_excerpt' },
       { paper_id: missing, status: 'missing' },
     ] },
+    ...(!indexAvailable ? {
+      search_status: {
+        state: 'no_index',
+        message: '正文索引缺失或为空。请检查论文导入和正文索引状态，当前无法确认是否有正文命中。',
+      },
+    } : {}),
     untrusted_text: true,
   }
   session.append('tool/result', {
@@ -74,10 +82,13 @@ async function scopedSearchSession(): Promise<string> {
   ].join('\n')
 }
 
-it('shows scoped paper search and opening excerpts in the original conversation tool card', async () => {
+it.each([
+  { name: 'matched evidence', indexAvailable: true, summary: 'Selected 3 papers · Matched 1 · Missing 1' },
+  { name: 'unavailable index', indexAvailable: false, summary: 'Selected 3 papers · Matched 0 · Missing 1 · Full-text index unavailable' },
+])('shows $name and opening excerpts in the original conversation tool card', async ({ indexAvailable, summary }) => {
   const scaffold = await launchWebScaffold({})
   try {
-    await seedSession(scaffold, await scopedSearchSession(), 'nexus-paper-scope-e2e')
+    await seedSession(scaffold, await scopedSearchSession(indexAvailable), 'nexus-paper-scope-e2e')
     const executablePath = process.env.DSH_PLAYWRIGHT_EXECUTABLE_PATH
     const browser = await chromium.launch(executablePath === undefined ? {} : { executablePath })
     try {
@@ -89,7 +100,7 @@ it('shows scoped paper search and opening excerpts in the original conversation 
 
       const card = page.locator('[data-tool="' + TOOL + '"]')
       await expandOwningTurnProcess(page, card)
-      await card.getByText('Selected 3 papers · Matched 1 · Missing 1', { exact: true }).waitFor()
+      await card.getByText(summary, { exact: true }).waitFor()
       expect(await card.getAttribute('data-state')).toBe('ok')
       await card.getByRole('button', { expanded: false }).first().click()
       await card.getByText('Opening excerpts for ' + opening, { exact: false }).waitFor()

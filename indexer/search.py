@@ -50,6 +50,7 @@ import core.embed_codec as _embed_codec  # noqa: E402
 #   ⇒ 拿它当「索引大小」会得到一个**看起来正常但答非所问**的数。
 #   ⇒ 「索引里有几条」一律走 `fts_index_count()`（问 `chunks_fts_docsize`）。
 #   ⚠ `db.fts_shape` 只依赖标准库 ⇒ 这里顶层导入不会成环。
+from db import existing_database_uri  # noqa: E402
 from db.fts_shape import fts_index_count, fts_is_external  # noqa: E402
 
 # ⚠ 2026-10-01 修：这里原来写死 `memory_store/papers.db` 并按 _ROOT 解析，
@@ -1917,10 +1918,16 @@ class PaperRetriever:
 
         不用 `mode=ro` URI：WAL 库只拷 `.db`、缺少 `-shm` 旁文件时，
         `mode=ro` 会直接抛 `OperationalError`（曾导致 `_drop_unreadable_candidates`
-        静默跳过可读性闸门）。要求已有数据库时用 mode=rw，避免检索创建空库。
+        静默跳过可读性闸门）。本类使用 `mode=rw` 打开已有文件，避免检索创建空库。
         """
-        target = Path(self.db_path).as_uri() + "?mode=rw" if self._require_existing else self.db_path
-        conn = sqlite3.connect(target, uri=self._require_existing, timeout=self._BUSY_TIMEOUT_MS / 1000.0)
+        path = str(self.db_path)
+        file_path = path != ":memory:" and not path.startswith("file:")
+        target = existing_database_uri(path) if file_path else path
+        conn = sqlite3.connect(
+            target,
+            timeout=self._BUSY_TIMEOUT_MS / 1000.0,
+            uri=file_path or path.startswith("file:"),
+        )
         try:
             conn.execute("PRAGMA busy_timeout = %d" % self._BUSY_TIMEOUT_MS)
         except Exception:
@@ -3284,8 +3291,7 @@ class PaperRetriever:
         就该按不确定处理，标 relaxed 只会让用户多看一眼，标 exact 会让
         用户以为这条是精确命中的。
 
-        `sqlite3.connect` 故意留在 try 外面：库文件打不开是**基础设施故障**，
-        应当往上抛让调用方降级，不要在这里悄悄改成「不是精确命中」。
+        打不开数据库时让调用方处理基础设施故障。已连接但精确查询失败时记录 `_fts_error`。
         """
         import sqlite3
         ids: List[int] = []
@@ -4039,6 +4045,13 @@ class PaperRetriever:
         """
         # ⚠ 非法腿名在这里就炸 —— 早于任何 SQL。
         want = _resolve_legs(legs)
+        db_path = getattr(self, "db_path", None)
+        if (db_path and db_path != ":memory:"
+                and not str(db_path).startswith("file:")
+                and not Path(db_path).exists()):
+            self._fts_error = "论文库文件当前不可用"
+            self.semantic_status = {"state": "unavailable", "reason": self._fts_error}
+            return []
 
         def leg_on(name: str) -> bool:
             return want is None or name in want
