@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import inspect
+import io
 import os
 import re
 import sqlite3
@@ -112,15 +113,23 @@ class _FakeHTTPResponse:
         return False
 
 
-def _fake_popen(*_args: Any, **_kwargs: Any) -> MagicMock:
-    """Popen 的替身：communicate() 必须真的返回二元组。"""
+def _fake_popen(*_args: Any, **kwargs: Any) -> MagicMock:
+    """按 Popen 的配置提供可关闭的管道和一致的退出状态。"""
+    text_mode = any(kwargs.get(name) for name in ("text", "universal_newlines", "encoding", "errors"))
+    stream_type = io.StringIO if text_mode else io.BytesIO
+    empty_output = "" if text_mode else b""
     proc = MagicMock()
-    proc.communicate.return_value = ("", "")
-    proc.returncode = 0
-    proc.pid = 0
-    proc.stdout = None
-    proc.stderr = None
+    proc.communicate.return_value = (empty_output, empty_output)
+    proc.returncode = proc.poll.return_value = proc.wait.return_value = 0
+    proc.pid = 2**31 - 1
+    for name in ("stdin", "stdout", "stderr"):
+        stream = stream_type() if kwargs.get(name) == subprocess.PIPE else None
+        setattr(proc, name, stream)
     return proc
+
+
+def _ignore_process_signal(*_args: Any, **_kwargs: Any) -> None:
+    """子进程已经被替换，清理信号也必须停留在测试边界。"""
 
 
 def _optional(name: str) -> Optional[ModuleType]:
@@ -149,6 +158,7 @@ def _build_patch_targets() -> Tuple[_PatchTarget, ...]:
          subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""), None),
         ("subprocess.Popen", subprocess, "Popen", None, _fake_popen),
         ("os.system", os, "system", None, None),
+        ("os.kill", os, "kill", None, _ignore_process_signal),
         # ── 原生库 / 外部数据边界（按需安装，装了就 patch） ──
         ("sqlite3.connect", sqlite3, "connect", None, None),
         ("pymupdf.open", _optional("pymupdf"), "open", None, None),
@@ -157,6 +167,8 @@ def _build_patch_targets() -> Tuple[_PatchTarget, ...]:
         ("transformers.AutoModel.from_pretrained", _optional("transformers"), "from_pretrained", None, None),
         ("torch.hub.load", _optional("torch").hub if _optional("torch") else None, "load", None, None),
     ]
+    if hasattr(os, "killpg"):
+        specs.append(("os.killpg", os, "killpg", None, _ignore_process_signal))
     targets = []
     for label, module, attr, return_value, new in specs:
         if module is None:
