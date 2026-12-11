@@ -26,36 +26,14 @@ SELECT TABLE_NAME AS tbl, COLUMN_NAME AS col, COLUMN_TYPE AS ctype,
 """
 
 
-def _mock_result() -> Dict[str, Any]:
-    """当没有 PyMySQL 时返回 mock 数据。"""
+def _unavailable_result(reason: str, hint: str) -> Dict[str, Any]:
     return {
-        "database": "sample_db",
-        "table_count": 2,
-        "tables": [
-            {
-                "name": "users",
-                "engine": "InnoDB",
-                "row_count": 1000,
-                "data_mb": 0.5,
-                "columns": [
-                    {"name": "id", "type": "int", "nullable": False, "key": "PRI", "default": None},
-                    {"name": "name", "type": "varchar(255)", "nullable": True, "key": "", "default": None},
-                    {"name": "email", "type": "varchar(255)", "nullable": False, "key": "UNI", "default": None},
-                ]
-            },
-            {
-                "name": "orders",
-                "engine": "InnoDB",
-                "row_count": 5000,
-                "data_mb": 2.0,
-                "columns": [
-                    {"name": "id", "type": "int", "nullable": False, "key": "PRI", "default": None},
-                    {"name": "user_id", "type": "int", "nullable": False, "key": "MUL", "default": None},
-                    {"name": "amount", "type": "decimal(10,2)", "nullable": True, "key": "", "default": None},
-                ]
-            },
-        ],
-        "_warning": "PyMySQL not installed, returning mock data",
+        "database": "",
+        "table_count": 0,
+        "tables": [],
+        "error": reason,
+        "hint": hint,
+        "unavailable": True,
     }
 
 
@@ -63,13 +41,17 @@ def run(dsn: str | None = None, table: str | None = None,
         include_row_count: bool = False) -> Dict[str, Any]:
     """列出表结构。"""
     if not HAS_PYMysql:
-        # 优雅降级
-        return _mock_result()
+        return _unavailable_result(
+            "PyMySQL 未安装，无法读取表结构",
+            "pip install pymysql",
+        )
 
     dsn = dsn or os.environ.get("MYSQL_DSN", "")
     if not dsn:
-        # 没有 DSN，返回 mock 数据
-        return _mock_result()
+        return _unavailable_result(
+            "没有提供 DSN，且环境变量 MYSQL_DSN 未设置",
+            "传入 dsn 参数或设置 MYSQL_DSN",
+        )
 
     kwargs = _parse_dsn(dsn)
     database = kwargs.get("database")
@@ -164,6 +146,8 @@ def main():
 
     result = run(args.dsn, args.table, args.include_row_count)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result.get("error"):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

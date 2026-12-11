@@ -28,6 +28,9 @@ output_schema:
   properties:
     database: { type: string }
     table_count: { type: integer }
+    error: { type: string }
+    hint: { type: string }
+    unavailable: { type: boolean }
     tables:
       type: array
       items:
@@ -50,7 +53,9 @@ output_schema:
 
 failure_handling:
   retry_count: 0
-  fallback: "information_schema 无权限时返回可读错误，引导用 mysql_query 跑 SHOW TABLES"
+  fallback: >-
+    缺少 PyMySQL 或 DSN 时返回 error、hint 和空表清单。
+    information_schema 无权限时返回可读错误，引导用 mysql_query 跑 SHOW TABLES。
 
 cost_estimate:
   tokens_per_call: 0
