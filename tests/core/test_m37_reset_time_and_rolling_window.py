@@ -31,7 +31,9 @@ def _iso(delta=0):
 
 @pytest.mark.parametrize(("text", "delta"), [
     ("reset at 2026-12-03T11:30:00Z", 5400),
+    ('{"end_time": "2026-12-03T11:30:00z"}', 5400),
     ("2026-12-03T19:30:00+08:00", 5400),
+    ("reset at 2026-12-03T19:30:00+0800", 5400),
     ("2026-12-09 12:45", 499500),
     ("2026/12/03 19:30:12", 5412),
     ("2026-12-03 19:30 UTC+8", 5400),
@@ -84,6 +86,7 @@ def test_parse_error_message(text, delta):
     ("x-ratelimit-reset-tokens", "45m", 2700),
     ("x-ratelimit-reset-tokens", "1s250ms", 1.25),
     ("x-quota-reset", _iso(120), 120),
+    ("x-quota-reset", "2026-12-03T11:30:00.1Z", 5400.1),
 ])
 @pytest.mark.parametrize("nested", [False, True])
 def test_parse_headers_take_priority(header, value, delta, nested):
@@ -99,6 +102,8 @@ def test_parse_headers_take_priority(header, value, delta, nested):
     "request at 19:30. Retry later.", "retry in 429", "HTTP 429: reset_at=429",
     "try again at 2026-12-03T11:30:00+08:00", "reset at Dec 2, 2026 12:45 PM",
     "reset at 2027-12-09 12:45", f"reset_at={int(NOW - 61)}", "retry_after=0.5", "-90秒后重试",
+    '{"resets_at": "2026-12-03T11:30:00ZZ"}', "reset at 2026-12-03T19:30:00+08:00Z",
+    "reset at 2026-12-03 19:30:00+08:00Z",
 ])
 def test_parse_rejects_unrelated_or_out_of_range_values(text):
     assert parse_reset_time(text, now_ts=NOW, local_tz=TZ) == (None, "")
