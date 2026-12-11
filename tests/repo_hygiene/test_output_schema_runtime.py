@@ -27,17 +27,16 @@ skill 异常。逐个跑真调用核对后：
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-SK = ROOT / "skills"
+from tests.skill_discovery import get_skill_file_path
 
 
 def 声明的键(skill: str, 前缀: str = "") -> set:
-    d = yaml.safe_load((SK / (skill + ".yaml")).read_text(encoding="utf-8")) or {}
+    schema = get_skill_file_path(skill, ".yaml")
+    assert schema is not None, f"找不到 {skill} 技能定义"
+    d = yaml.safe_load(schema.read_text(encoding="utf-8")) or {}
     return _摊平(d.get("output_schema") or {}, 前缀)
 
 
