@@ -201,10 +201,21 @@ def test_控制字符与非法字符被剔除(bridge, data_sandbox, name):
         assert bad not in got, f"{bad!r} 留在文件名里了：{got!r}"
 
 
-def test_文件名超长被截断但不报错(bridge, data_sandbox):
-    r = bridge.save_text_file("长" * 500 + ".md", "x")
+@pytest.mark.parametrize("filename,expected", [
+    ("长" * 500 + ".md", "长" * 84 + ".md"),
+    ("📄" * 500 + ".json", "📄" * 62 + ".json"),
+    ("a" * 500 + ".csv", "a" * 116 + ".csv"),
+    ("长" * 500, "长" * 85),
+    ("文." + "a" * 500, "文." + "a" * 118),
+], ids=["cjk", "emoji", "ascii", "no-suffix", "long-suffix"])
+def test_文件名超长被截断但不报错(bridge, data_sandbox, filename, expected):
+    r = bridge.save_text_file(filename, "正文")
     assert r["ok"] is True, r
-    assert len(Path(r["path"]).name) <= 120, Path(r["path"]).name
+    target = Path(r["path"])
+    assert r["filename"] == target.name == expected
+    assert len(target.name) <= 120
+    assert len(target.name.encode("utf-8")) <= 255
+    assert target.read_text(encoding="utf-8") == "正文"
 
 
 @pytest.mark.parametrize("name", ["", "   ", "...", "/", "///"])
