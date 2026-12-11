@@ -21,9 +21,14 @@
 import pytest
 
 from skills.data import duckdb_query
-from workflows.engine import _classify_result        
+from workflows.engine import _classify_result
 
 _FABRICATED = "sample_1"
+
+
+@pytest.fixture(autouse=True)
+def no_duckdb(monkeypatch):
+    monkeypatch.setattr(duckdb_query, "HAS_DUCKDB", False)
 
 
 def _assert_honest(result, label):

@@ -33,6 +33,11 @@ def _reader(path: str) -> str:
     return _SUFFIX_READER[suffix]
 
 
+def _register_source(con, view: str, path: str) -> None:
+    """把文件路径作为表函数参数绑定，再为关系创建视图。"""
+    con.table_function(_reader(path), [path]).create_view(view)
+
+
 def _unavailable_result(reason: str, hint: str) -> Dict[str, Any]:
     """没有 duckdb 时**如实说不可用**，一个数据行都不给。
 
@@ -88,8 +93,7 @@ def run(path: str, query: str, extra_paths: List[str] | None = None,
         source_rows: Dict[str, int] = {}
         for i, src in enumerate(sources):
             view = "data" if i == 0 else f"data{i + 1}"
-            reader = _reader(src)
-            con.execute(f"CREATE OR REPLACE VIEW {view} AS SELECT * FROM {reader}(?)", [src])
+            _register_source(con, view, src)
             source_rows[view] = con.execute(f"SELECT COUNT(*) FROM {view}").fetchone()[0]
 
         cur = con.execute(query)

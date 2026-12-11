@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List
 
 SKILL_NAME = "duckdb_export"
@@ -14,7 +15,7 @@ try:
 except ImportError:
     HAS_DUCKDB = False
 
-from skills.data.duckdb_query import _reader
+from skills.data.duckdb_query import _register_source
 
 ALLOWED_ROOTS = (Path.home() / "data", Path.cwd() / "data", Path.cwd() / "out")
 _COPY_OPTS = {"parquet": "(FORMAT PARQUET, COMPRESSION ZSTD)",
@@ -33,24 +34,15 @@ def _guard_out_path(out_path: str, overwrite: bool) -> Path:
     return out
 
 
-def _mock_result(out_path: str, format: str) -> Dict[str, Any]:
-    """当没有 duckdb 时返回 mock 数据。"""
-    return {
-        "out_path": out_path,
-        "format": format,
-        "bytes": 1024,
-        "rows_written": 10,
-        "execution_ms": 5.0,
-        "_warning": "duckdb not installed, returning mock data",
-    }
-
-
 def run(query: str, path: str, out_path: str, extra_paths: List[str] | None = None,
         format: str = "parquet", overwrite: bool = False) -> Dict[str, Any]:
     """执行 SELECT 并把结果 COPY 到文件。"""
     if not HAS_DUCKDB:
-        # 优雅降级
-        return _mock_result(out_path, format)
+        return {
+            "error": "duckdb 未安装，无法导出文件",
+            "hint": "pip install duckdb",
+            "unavailable": True,
+        }
 
     if format not in _COPY_OPTS:
         raise ValueError(f"不支持 format={format!r}，可选: {sorted(_COPY_OPTS)}")
@@ -61,16 +53,29 @@ def run(query: str, path: str, out_path: str, extra_paths: List[str] | None = No
     try:
         for i, src in enumerate([path] + list(extra_paths or [])):
             view = "data" if i == 0 else f"data{i + 1}"
-            con.execute(f"CREATE OR REPLACE VIEW {view} AS SELECT * FROM {_reader(src)}(?)", [src])
-        rows_written = con.execute(f"SELECT COUNT(*) FROM ({query})").fetchone()[0]
-        con.execute(f"COPY ({query}) TO ? {_COPY_OPTS[format]}", [str(out)])
+            _register_source(con, view, src)
+
+        query = query.strip().removesuffix(";")
+        with TemporaryDirectory(dir=out.parent) as directory:
+            staged = Path(directory) / out.name
+            # 兼容仅接受字符串字面量的旧版 DuckDB。
+            destination = str(staged).replace("'", "''")
+            rows_written = con.execute(
+                f"COPY ({query}) TO '{destination}' {_COPY_OPTS[format]}"
+            ).fetchone()[0]
+            size = staged.stat().st_size
+            if overwrite:
+                staged.replace(out)
+            else:
+                # 并发导出时，目标存在即失败，保留先写入的文件。
+                out.hardlink_to(staged)
     finally:
         con.close()
 
     return {
         "out_path": str(out),
         "format": format,
-        "bytes": out.stat().st_size,
+        "bytes": size,
         "rows_written": rows_written,
         "execution_ms": round((time.perf_counter() - t0) * 1000, 2),
     }
@@ -123,6 +128,8 @@ def main():
 
     result = run(args.query, args.path, args.out_path, args.extra_paths, args.format, args.overwrite)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result.get("error"):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
