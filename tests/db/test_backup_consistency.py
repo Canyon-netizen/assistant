@@ -414,7 +414,7 @@ def test_D9_迁移脚本必须打印事后收据(tmp_path):
         assert 关键词 in out, "输出里没有「%s」这一节 ⇒ 没有事后收据：\n%s" % (关键词, out[-2000:])
 
 
-def test_D10_自检分档_必须记进收据且_none档仍做行数比对():
+def test_D10_自检分档_必须记进收据且_none档仍做行数比对(tmp_path):
     """⚖⚖ 自检**分档**（`integrity` / `quick` / `none`）⇒ 用了哪一档**必须写在收据里**。
 
     ⚖ **为什么分档**（2026-10-20 实测）：`integrity_check` 要**再读一遍整库**
@@ -424,33 +424,27 @@ def test_D10_自检分档_必须记进收据且_none档仍做行数比对():
 
     ⚖⚖ **不许默默换档**：收据里没有 `check` 字段 ⇒ 调用方无从知道这一趟到底验了什么。
     """
-    import tempfile, pathlib as _pl
-    d = _pl.Path(tempfile.mkdtemp(dir=str(_ROOT / ".runtime")))
+    src = tmp_path / "src.db"
+    conn = _造库(src, n_main=2, n_wal=1)
     try:
-        src = d / "src.db"
-        conn = _造库(src, n_main=2, n_wal=1)
-        try:
-            rec = make_verified_backup(src, d / "b1.db")
-            assert rec["ok"], rec["reason"]
-            assert rec["check"] == "integrity", (
-                "默认档位应是 integrity（备份是安全网，宁可慢），收到 %r"
-                % rec["check"])
-            rec2 = make_verified_backup(src, d / "b2.db", check="quick")
-            assert rec2["check"] == "quick", "收据没记下用了 quick"
-            rec3 = make_verified_backup(src, d / "b3.db", check="none")
-            assert rec3["check"] == "none", "收据没记下用了 none"
-            assert rec3["ok"], "none 档也该是可用（行数比对做了）"
-            # ⚖ `none` 档**只**跳过结构扫描 ⇒ 行数比对**照做**
-            assert rec3["backup_counts"]["papers"] == 3, (
-                "none 档没有做行数比对 ⇒ 备份内容没被验证")
-            assert rec3["delta"]["papers"] == 0
-            assert rec3["integrity"] is None, (
-                "none 档不该有结构扫描的结果（不许装作验过）")
-        finally:
-            conn.close()
+        rec = make_verified_backup(src, tmp_path / "b1.db")
+        assert rec["ok"], rec["reason"]
+        assert rec["check"] == "integrity", (
+            "默认档位应是 integrity（备份是安全网，宁可慢），收到 %r"
+            % rec["check"])
+        rec2 = make_verified_backup(src, tmp_path / "b2.db", check="quick")
+        assert rec2["check"] == "quick", "收据没记下用了 quick"
+        rec3 = make_verified_backup(src, tmp_path / "b3.db", check="none")
+        assert rec3["check"] == "none", "收据没记下用了 none"
+        assert rec3["ok"], "none 档也该是可用（行数比对做了）"
+        # ⚖ `none` 档**只**跳过结构扫描 ⇒ 行数比对**照做**
+        assert rec3["backup_counts"]["papers"] == 3, (
+            "none 档没有做行数比对 ⇒ 备份内容没被验证")
+        assert rec3["delta"]["papers"] == 0
+        assert rec3["integrity"] is None, (
+            "none 档不该有结构扫描的结果（不许装作验过）")
     finally:
-        import shutil
-        shutil.rmtree(d, ignore_errors=True)
+        conn.close()
 
 
 def _真传了档位(path: Path) -> bool:
