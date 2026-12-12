@@ -42,6 +42,10 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
+pytestmark = pytest.mark.real_library
+
 
 OFFICIAL = ("pmlr_official", "acl_anthology_official", "cvf_open_access",
             "官方 proceedings", "官方索引")
@@ -106,5 +110,4 @@ def test_官方收录那批基本没有score(real_library_evidence):
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

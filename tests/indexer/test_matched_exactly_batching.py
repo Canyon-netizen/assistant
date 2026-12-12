@@ -311,6 +311,7 @@ def real_db(real_library_snapshot: Path):
     return str(real_library_snapshot)
 
 
+@pytest.mark.real_library
 def test_装置自证_跑的是真库(real_db: str):
     conn = sqlite3.connect("file:%s?mode=ro" % real_db, uri=True)
     try:
@@ -320,6 +321,7 @@ def test_装置自证_跑的是真库(real_db: str):
     assert n > 1_000_000, "块数不像真库（%d）⇒ 装置指错了库" % n
 
 
+@pytest.mark.real_library
 def test_真库上批量判定与逐条SQL一致(real_db: str):
     """真库上也要逐条一致 —— 合成库的 id 分布太干净。"""
     conn = sqlite3.connect("file:%s?mode=ro" % real_db, uri=True)
@@ -338,6 +340,7 @@ def test_真库上批量判定与逐条SQL一致(real_db: str):
         % (sorted(got - want)[:5], sorted(want - got)[:5]))
 
 
+@pytest.mark.real_library
 def test_真库上标签与独立SQL一致(real_db: str):
     """★ 语义不变的那条：每条结果的 `match` 标签必须与独立 SQL 对得上。
 

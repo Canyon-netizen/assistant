@@ -93,6 +93,7 @@ def test_精确和放宽检索都限定论文与小节(tmp_path):
     assert retriever._fts_search("orbit", paper_scope="p1", section="Methods") == ids[:2]
 
 
+@pytest.mark.real_library
 def test_作用域内只召回这一篇(real_db_env):
     from indexer.search import PaperRetriever
 
@@ -103,6 +104,7 @@ def test_作用域内只召回这一篇(real_db_env):
         f"作用域外泄了：{sorted({h['paper_id'] for h in hits})}")
 
 
+@pytest.mark.real_library
 def test_不设作用域时行为不变(real_db_env):
     """对照组：作用域是**加法**，不能动到原来那条路。"""
     from indexer.search import PaperRetriever
@@ -114,6 +116,7 @@ def test_不设作用域时行为不变(real_db_env):
         "空作用域与不传 paper_scope 必须完全等价")
 
 
+@pytest.mark.real_library
 def test_作用域透传到向量数据检查与排名(real_db_env, monkeypatch):
     """这条守产品接线；实际 SQL 先限定的行为另由合成 SQLite 旅程验证。"""
     from indexer.search import PaperRetriever
@@ -135,6 +138,7 @@ def test_作用域透传到向量数据检查与排名(real_db_env, monkeypatch)
 
 # ── 2. 降级：退回开篇，且必须标出来 ───────────────────────────────
 
+@pytest.mark.real_library
 def test_作用域内零命中退回开篇并标记(real_db_env):
     from app.backend.chat import retrieve_sources_detailed
 
@@ -191,6 +195,7 @@ def test_作用域内零命中退回开篇并标记(real_db_env):
     #   ⇒ 删掉重复的那一句，保留上面按标记分流的那句。
 
 
+@pytest.mark.real_library
 def test_降级时每条都标overview(real_db_env):
     """⚠⚠⚠ **2026-10-23：改钉 `score_basis`**（原来钉 `match == "overview"`）。
 
@@ -224,6 +229,7 @@ def test_降级时每条都标overview(real_db_env):
             f"真正的检索命中被标成了结构选段：{s.get('chunk_id')}")
 
 
+@pytest.mark.real_library
 def test_开篇不含抓取元信息(real_db_env):
     """实测 seq=1 是 235 字的「（前言）」块，内容是 URL / Published Time。
 
@@ -238,6 +244,7 @@ def test_开篇不含抓取元信息(real_db_env):
         assert len(s["snippet"]) >= 80, f"抓进了噪声块：{s['snippet'][:50]!r}"
 
 
+@pytest.mark.real_library
 def test_命中时不标降级(real_db_env):
     """对照组：真的定位到了就不该说「没找到」。误报和漏报一样有害。"""
     from app.backend.chat import retrieve_sources_detailed
@@ -247,6 +254,7 @@ def test_命中时不标降级(real_db_env):
     assert not st.get("scoped_fallback"), f"明明命中了却说降级：{st}"
 
 
+@pytest.mark.real_library
 def test_库里没有这篇时不退回开篇(real_db_env):
     """「这篇不在库里」和「这篇里没找到段落」必须分得开。"""
     from app.backend.chat import retrieve_sources_detailed
@@ -259,6 +267,7 @@ def test_库里没有这篇时不退回开篇(real_db_env):
 
 # ── 3. 作用域改变了语义的地方 ─────────────────────────────────────
 
+@pytest.mark.real_library
 def test_作用域内应给满top_k段_否则少了一段(real_db_env):
     """概述选段不足时用更多引言或结论补足可用证据。"""
     from app.backend.chat import retrieve_sources_detailed
@@ -273,6 +282,7 @@ def test_作用域内应给满top_k段_否则少了一段(real_db_env):
     assert st["unique_papers"] == 1, "本来就该是 1 篇"
 
 
+@pytest.mark.real_library
 def test_作用域用专用上下文模板(real_db_env):
     from app.backend.chat import build_context_text, retrieve_sources_detailed
 
@@ -285,6 +295,7 @@ def test_作用域用专用上下文模板(real_db_env):
     assert "不要猜" in scoped_txt, "必须显式要求「没有就说没有」"
 
 
+@pytest.mark.real_library
 def test_不能从数据反推作用域(real_db_env):
     """⚠ 这条守一个我写错过的判断。
 
@@ -346,6 +357,7 @@ def _collect_status_events(q: str, pid: str):
     return asyncio.run(run())
 
 
+@pytest.mark.real_library
 def test_降级提示真的通过SSE发出(real_db_env):
     """⚠⚠⚠ **2026-10-23：改钉 `overview_allocation`**（原来钉三个老标记）。
 
@@ -381,6 +393,7 @@ def test_降级提示真的通过SSE发出(real_db_env):
     #     事件不发出去，前端那一支就是死代码），它一条没动。
 
 
+@pytest.mark.real_library
 def test_关键词命中不误报开篇降级(real_db_env):
     events = _collect_status_events("steering vector", PID_ARXIV)
     assert events and events[0]["state"] == "ok" and events[0]["count"] > 0
@@ -388,12 +401,14 @@ def test_关键词命中不误报开篇降级(real_db_env):
         "有关键词命中不能说成退回开篇；语义不可用的说明是另一种状态")
 
 
+@pytest.mark.real_library
 def test_关键词命中且语义不可用仍投递说明(real_db_env):
     events = _collect_status_events("steering vector", PID_ARXIV)
     assert events and events[0]["semantic_degraded"]
     assert events[0]["semantic"]["state"] in ("unavailable", "no_vectors")
 
 
+@pytest.mark.real_library
 def test_未设作用域时SSE行为不变(real_db_env):
     """对照组：普通提问不该因为**单篇作用域**这个功能多发作用域事件。
 
@@ -436,6 +451,7 @@ def test_未设作用域时SSE行为不变(real_db_env):
 # 而作用域模式的提示词要求「只依据这些片段回答」—— 模型手里只有开篇，
 # **物理上**回答不了"实验是怎么做的"。读者问了三遍，拿到同一段原文三遍。
 
+@pytest.mark.real_library
 def test_已展示过的块不会被重复给(monkeypatch, real_db_env):
     from indexer.search import PaperRetriever
 
@@ -466,6 +482,7 @@ def _five_rounds(real_db_env):
     return rounds, seen
 
 
+@pytest.mark.real_library
 def test_五轮阅读不得原地打转(real_db_env):
     """⚠⚠⚠ **2026-10-23：这条原来叫「每轮都有新内容」，本轮拆开并改钉原意**。
 
@@ -508,6 +525,7 @@ def test_五轮阅读不得原地打转(real_db_env):
         f"多轮阅读没往下走")
 
 
+@pytest.mark.real_library
 def test_五轮阅读给零段时必须说清原因(real_db_env):
     """⚠⚠ **2026-10-23 新增**：给 0 段**必须说清为什么**。
 
@@ -528,6 +546,7 @@ def test_五轮阅读给零段时必须说清原因(real_db_env):
         f"这些轮次给了 0 段却一句话不说（界面会当成「库里没有」）：{silent}")
 
 
+@pytest.mark.real_library
 def test_每条来源都带chunk_id(real_db_env):
     """没有 chunk_id，跨轮就认不出"这段已经给过了"。"""
     from app.backend.chat import retrieve_sources_detailed
@@ -538,6 +557,7 @@ def test_每条来源都带chunk_id(real_db_env):
         assert s.get("chunk_id") is not None, f"这条没有 chunk_id：{s}"
 
 
+@pytest.mark.real_library
 def test_读完这一篇要说实话而不是说库里没有(real_db_env):
     """⚠ 全部读完时不能落到 RETR_EMPTY。
 
@@ -562,6 +582,7 @@ def test_读完这一篇要说实话而不是说库里没有(real_db_env):
     assert st.get("reason"), "没有告诉用户发生了什么"
 
 
+@pytest.mark.real_library
 def test_没读过就说不该说读完了(real_db_env):
     """对照组：exclude 为空时绝不能报 exhausted。"""
     from app.backend.chat import retrieve_sources_detailed
@@ -610,6 +631,7 @@ def _all_chunk_ids(real_db_env):
         conn.close()
 
 
+@pytest.mark.real_library
 def test_读完的提示真的通过SSE发出(real_db_env, monkeypatch):
     """投递：`state` 仍是 ok，不扩条件就不会发事件。
 
@@ -642,6 +664,7 @@ def test_读完的提示真的通过SSE发出(real_db_env, monkeypatch):
     assert ev[0].get("scoped_exhausted") is True, ev[0]
 
 
+@pytest.mark.real_library
 def test_非续读追问不该报已读完(real_db_env, monkeypatch):
     """⚠⚠ **2026-10-23 新增（负控）**：不许**误报**「已读完」。
 
@@ -663,6 +686,7 @@ def test_非续读追问不该报已读完(real_db_env, monkeypatch):
         f"追问（不是续读）却报「已读完」：{ev[0] if ev else None}")
 
 
+@pytest.mark.real_library
 def test_排除集合传生成器也必须生效(real_db_env):
     """⚠⚠⚠ **2026-10-23 新增（D50）**：签名承诺 `Iterable[int]` ⇒ 传生成器也必须生效。
 
@@ -691,6 +715,7 @@ def test_排除集合传生成器也必须生效(real_db_env):
         f"传生成器时读完了也没说：{st}")
 
 
+@pytest.mark.real_library
 def test_排除集合传不可迭代对象必须降级而不是崩掉(real_db_env):
     """⚠⚠⚠ **2026-10-23 新增（D50 的反向臂）**：物化不能把异常提前到守卫之外。
 

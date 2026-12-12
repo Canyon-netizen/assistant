@@ -16,11 +16,12 @@
 """
 from __future__ import annotations
 
-import sqlite3
-import sys
 import json
+import sqlite3
 import tempfile
 from pathlib import Path
+
+import pytest
 
 
 # ⚠ 「正文覆盖率」**只有一个定义**：`scripts/papers/score_papers.py::_basis_of`。
@@ -72,6 +73,7 @@ def test_引用数全0时排序退化成常量函数():
     print("    有一条 999 → 首条 %s" % got2[0])
 
 
+@pytest.mark.real_library
 def test_真库引用数不足以支撑重要性排序(real_library_evidence):
     """真库这一条**只做提示**：覆盖率一旦上来，它会自己红并要求改写。
 
@@ -178,6 +180,7 @@ def test_未知的新形态不得被猜成正文():
     assert _basis_of(legacy, True) == "fulltext", legacy
 
 
+@pytest.mark.real_library
 def test_正文覆盖率只测量并守住不变量(real_library_evidence):
     """真库这一条**只做提示**，不再拿覆盖率当阈值（2026-10-12）。
 
@@ -256,5 +259,4 @@ def test_变异没红必须先分清是谁的错():
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

@@ -41,6 +41,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 
 # 官方索引才算硬证据。**列出具体来源而不是「不含某些词」** ——
 # 反向写法在某天多出新格式时会静默把真证据降级。
@@ -87,6 +89,7 @@ def test_自述档绝不能被当成官方档():
     assert a == "self_reported" and b == "official"
 
 
+@pytest.mark.real_library
 def test_真库自述档的真实数量(real_library_evidence):
     """⚠ 钉住「2299」这个量级，因为它曾被**低估 9 倍**。
 
@@ -132,6 +135,7 @@ def test_真库自述档的真实数量(real_library_evidence):
 #   同型判据（`assert "结论" in src`）在本项目出现多次，
 #   要么让它真的验行为，要么别留 —— 留着只给虚假的安全感。
 
+@pytest.mark.real_library
 def test_真库两档都存在(real_library_evidence):
     c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
@@ -155,5 +159,4 @@ def test_真库两档都存在(real_library_evidence):
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

@@ -262,6 +262,7 @@ def test_exact_query_unchanged_by_this_feature():
 
 # ────────── 端到端（需要真库） ──────────
 
+@pytest.mark.real_library
 def test_real_db_recall_limited_by_qualifier(real_library_snapshot):
     """**核心回归**：本地库上，加限定词不该从 11 条掉到 0 条。
 
@@ -280,6 +281,7 @@ def test_real_db_recall_limited_by_qualifier(real_library_snapshot):
         "放宽命中必须标 relaxed: %s" % [h["match"] for h in qualified]
 
 
+@pytest.mark.real_library
 def test_real_db_never_returns_noise_flood(real_library_snapshot):
     """「人类反馈强化学习」修前会捞回 385 条噪音，门控后必须收敛。"""
     from indexer.search import PaperRetriever

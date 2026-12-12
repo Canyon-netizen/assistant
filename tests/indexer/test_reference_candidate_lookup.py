@@ -128,6 +128,7 @@ def mixed_db(tmp_path):
 
 # ────────── 1. 语义等价：两条取数路给同一个答案 ──────────
 
+@pytest.mark.real_library
 def test_候选级判定与全表判定逐条一致(real_library_snapshot: Path):
     """★ 本轮的第一条判据：候选级与全表**逐条一致**。
 
@@ -147,6 +148,7 @@ def test_候选级判定与全表判定逐条一致(real_library_snapshot: Path)
             % (q, sorted(got - want)[:5], sorted(want - got)[:5]))
 
 
+@pytest.mark.real_library
 def test_候选级判定与全表扫描口给出同一个答案(real_library_snapshot: Path):
     """★ 同一批候选，两条**产品里的路**必须给同一个答案。
 

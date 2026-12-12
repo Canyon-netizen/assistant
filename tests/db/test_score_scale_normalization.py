@@ -32,8 +32,9 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 from pathlib import Path
+
+import pytest
 
 
 ONE = "0.8 0.82 0.85 0.88 0.9 0.92 0.93 0.95 1.0".split()
@@ -94,6 +95,7 @@ def test_归一是幂等的且不动原值():
 
 # ── 真库状态层（会变；变了就要求改写本用例，不是 bug）──────────────
 
+@pytest.mark.real_library
 def test_真库两套量纲并存(real_library_evidence):
     c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
@@ -122,5 +124,4 @@ def test_判据文件说明了为何不覆盖原值():
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

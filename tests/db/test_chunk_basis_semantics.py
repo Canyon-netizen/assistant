@@ -32,6 +32,7 @@ def test_api_basis_still_produces_searchable_text():
     assert text.strip(), "api 层也必须有可检索文本"
 
 
+@pytest.mark.real_library
 def test_api_basis_is_not_absence_of_chunks(real_library_evidence):
     """⚠ `api` ≠ 没有块。真库里 api 组的绝大多数论文**是有 chunks 的**。
 

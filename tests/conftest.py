@@ -37,8 +37,10 @@
 都只会写到临时目录。
 """
 import os
+import shutil
 import sqlite3
 import sys
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -164,14 +166,18 @@ def real_library_evidence(real_library_db: Path) -> Path:
 
 
 @pytest.fixture(scope="session")
-def real_library_snapshot(real_library_evidence: Path, tmp_path_factory) -> Path:
+def real_library_snapshot(real_library_evidence: Path, tmp_path_factory) -> Iterator[Path]:
     """通过 SQLite 备份取得含 WAL 提交的临时副本，产品入口只打开副本。"""
-    snapshot = tmp_path_factory.mktemp("real-library") / "papers.db"
+    snapshot_dir = tmp_path_factory.mktemp("real-library")
+    snapshot = snapshot_dir / "papers.db"
     uri = real_library_evidence.as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source:
-        with closing(sqlite3.connect(snapshot)) as destination:
-            source.backup(destination)
-    return snapshot
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source:
+            with closing(sqlite3.connect(snapshot)) as destination:
+                source.backup(destination)
+        yield snapshot
+    finally:
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
 
 
 @pytest.fixture

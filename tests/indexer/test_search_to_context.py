@@ -469,6 +469,7 @@ def test_broken_fts_index_is_indistinguishable_from_empty_library(tmp_path):
 # 4. 真库上的端到端行为（需要 memory_store/papers.db）
 # ══════════════════════════════════════════════════════════
 
+@pytest.mark.real_library
 def test_real_db_chinese_query_reaches_context(monkeypatch, real_library_snapshot):
     """真库 + 对话真实入口：中文查询必须有命中，且正文真的进上下文。
 

@@ -74,6 +74,7 @@ def ro(real_library_evidence):
 
 
 # ── V1（承重）：词表守卫 ─────────────────────────────────────────
+@pytest.mark.real_library
 def test_V1_every_rule_label_exists_in_real_vocabulary(ro):
     """把 FIELD_RULES 的 label 换成库里不存在的词 ⇒ 立刻变红。
 
@@ -105,6 +106,7 @@ def test_V1b_steering_direction_is_represented():
 
 
 # ── V2：真库派生出来的不是兜底 ───────────────────────────────────
+@pytest.mark.real_library
 def test_V2_real_db_does_not_fall_back(ro):
     r = queries_from_library(ro)
     assert r["subscription"] != FALLBACK_SUBSCRIPTION, \
@@ -114,6 +116,7 @@ def test_V2_real_db_does_not_fall_back(ro):
     assert r["subscription"]["name"] == "from-library"
 
 
+@pytest.mark.real_library
 def test_V2b_derived_queries_are_not_the_generic_fallback(ro):
     # ⚠ 我第一版签名写成 `(r=None, ro=None)`，pytest 会把连接塞进 `r`
     #   而 `ro` 留 None ⇒ `queries_from_library(None)` 抛
@@ -126,6 +129,7 @@ def test_V2b_derived_queries_are_not_the_generic_fallback(ro):
 
 
 # ── V3：steering 真的在派生结果里（够到 max_subs 就得在）──────────
+@pytest.mark.real_library
 def test_V3_steering_survives_generation(ro):
     """把上限放开到规则总数，steering 必须在里面。
 
@@ -158,6 +162,7 @@ def test_V3_steering_survives_generation(ro):
     )
 
 
+@pytest.mark.real_library
 def test_V3b_max_subs_cap_actually_caps(ro):
     """上限必须真的起作用 —— 否则「调大它」这个建议就是假的。"""
     few = queries_from_library(ro, max_subs=3)
@@ -165,6 +170,7 @@ def test_V3b_max_subs_cap_actually_caps(ro):
     assert len(few["subscription"]["keywords"]) == 3, few["subscription"]
 
 
+@pytest.mark.real_library
 def test_V3c_dropped_rules_are_reported_with_reason(ro):
     """被上限砍掉的必须能查到为什么，不能静默消失。"""
     r = queries_from_library(ro, max_subs=3)
@@ -173,6 +179,7 @@ def test_V3c_dropped_rules_are_reported_with_reason(ro):
 
 
 # ── V4：两种病因必须分开报 ───────────────────────────────────────
+@pytest.mark.real_library
 def test_V4_vocabulary_mismatch_is_separate_from_threshold(ro):
     """`missing` 记录未观测标签，`skipped` 记录本轮未入选方向。"""
     r = queries_from_library(ro)
@@ -184,6 +191,7 @@ def test_V4_vocabulary_mismatch_is_separate_from_threshold(ro):
             f"词表问题被塞进了 skipped：{s}"
 
 
+@pytest.mark.real_library
 def test_V4b_missing_is_populated_when_a_rule_is_absent(ro, monkeypatch):
     """塞一条库里不存在的规则 ⇒ 必须出现在 `missing`，且 `skipped` 里没有。"""
     import db.arxiv_pull as M
@@ -201,6 +209,7 @@ def test_V4b_missing_is_populated_when_a_rule_is_absent(ro, monkeypatch):
 
 
 # ── V5：method 轴规则从 method 轴取数 ────────────────────────────
+@pytest.mark.real_library
 def test_V5_tag_counts_is_per_axis(ro):
     task = _tag_counts(ro, "task")
     method = _tag_counts(ro, "method")
@@ -211,6 +220,7 @@ def test_V5_tag_counts_is_per_axis(ro):
     assert "rl_agents" in task, "rl_agents 不在 task 轴"
 
 
+@pytest.mark.real_library
 def test_V5b_steering_rule_reads_method_axis(ro, monkeypatch):
     """把 method 计数打成 0（模拟「只数 task」）⇒ steering 必须派生不出来。"""
     import db.arxiv_pull as M
