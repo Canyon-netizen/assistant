@@ -38,12 +38,6 @@ class TestLicenseCheck:
 
     def test_check_license_imports(self):
         """许可证扫描脚本可导入。"""
-        import sys
-        scripts_path = Path(__file__).parent.parent.parent / "scripts"
-        sys.path.insert(0, str(scripts_path))
-        try:
-            import check_license
-            assert hasattr(check_license, "check_licenses")
-            assert hasattr(check_license, "ALLOWED_LICENSES")
-        finally:
-            sys.path.pop(0)
+        from scripts.release import check_license
+        assert hasattr(check_license, "check_licenses")
+        assert hasattr(check_license, "ALLOWED_LICENSES")

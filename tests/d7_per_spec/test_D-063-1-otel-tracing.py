@@ -251,22 +251,30 @@ class TestOpenTelemetrySdkContract:
                 "provider.add_span_processor(processor)"
             )
 
-        from opentelemetry.sdk.trace.export import ConsoleSpanExporter, BatchSpanProcessor
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
 
         resource = Resource.create({"service.name": "assistant-test"})
         provider = TracerProvider(resource=resource)
 
-        exporter = ConsoleSpanExporter()
+        exporter = InMemorySpanExporter()
         processor = BatchSpanProcessor(exporter)
         provider.add_span_processor(processor)
 
-        assert len(provider._span_processors) > 0
-
-        tracer = trace.get_tracer(__name__)
+        tracer = provider.get_tracer(__name__)
         with tracer.start_as_current_span("export_test") as span:
             span.set_attribute("test", "value")
 
-        processor.shutdown()
+        assert provider.force_flush() is True
+        exported = exporter.get_finished_spans()
+        assert any(
+            s.name == "export_test" and s.attributes.get("test") == "value"
+            for s in exported
+        )
+
+        provider.shutdown()
 
     def test_otel_integration_with_telemetry_module(self):
         """期望 telemetry/ 提供 OTel 接入点。"""

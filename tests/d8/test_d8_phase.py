@@ -12,6 +12,7 @@ import pytest
 
 ROOT = Path(__file__).parent.parent.parent
 SCRIPTS = ROOT / "scripts"
+RELEASE_SCRIPTS = SCRIPTS / "release"
 
 # Ensure scripts package (at repo root) is importable, even if tests/scripts/ shadows it
 sys.path.insert(0, str(ROOT))
@@ -55,7 +56,7 @@ class TestD072Release:
     def test_release_script_runs(self):
         # 新接口：--version VERSION --tag --dry-run
         result = subprocess.run(
-            [sys.executable, str(SCRIPTS / "release.py"), "--version", "v0.0.0", "--tag", "--dry-run"],
+            [sys.executable, str(RELEASE_SCRIPTS / "release.py"), "--version", "v0.0.0", "--tag", "--dry-run"],
             capture_output=True, text=True, cwd=ROOT,
         )
         assert result.returncode == 0
@@ -117,9 +118,8 @@ class TestD074Coverage:
 
 class TestD075Gray:
     def test_gray_release_script_status(self, tmp_path, monkeypatch, capsys):
-        sys.path.insert(0, str(SCRIPTS))
         import importlib
-        import gray_release as g
+        from scripts.release import gray_release as g
         importlib.reload(g)
 
         fake_cfg = tmp_path / "config" / "gray_release_state.json"
@@ -133,9 +133,8 @@ class TestD075Gray:
         assert out.strip() != "" or fake_cfg.exists()
 
     def test_gray_release_advance(self, tmp_path, monkeypatch):
-        sys.path.insert(0, str(SCRIPTS))
         import importlib
-        import gray_release as g
+        from scripts.release import gray_release as g
         importlib.reload(g)
 
         fake_cfg = tmp_path / "config" / "gray_release_state.json"
@@ -159,12 +158,12 @@ class TestD075Gray:
 
 class TestD076Rollback:
     def test_rollback_script_exists(self):
-        path = SCRIPTS / "rollback.py"
+        path = RELEASE_SCRIPTS / "rollback.py"
         assert path.exists()
 
     def test_rollback_dry_run(self):
         result = subprocess.run(
-            [sys.executable, str(SCRIPTS / "rollback.py"), "--dry-run"],
+            [sys.executable, str(RELEASE_SCRIPTS / "rollback.py"), "--dry-run"],
             capture_output=True, text=True, cwd=ROOT,
         )
         # 可能因为没有 tag 返回 1，但不应抛异常
@@ -272,10 +271,7 @@ class TestD080Pages:
 
 class TestD8ImportHealth:
     def test_all_scripts_importable(self):
-        sys.path.insert(0, str(SCRIPTS))
-        import release  # noqa: F401
-        import gray_release  # noqa: F401
-        import rollback  # noqa: F401
+        from scripts.release import gray_release, release, rollback  # noqa: F401
 
     def test_release_classify_handles_edge_cases(self):
         # classify 已移至 scripts.changelog，使用 importlib 强制加载

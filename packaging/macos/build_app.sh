@@ -28,7 +28,15 @@ DIST_DIR="${ASSISTANT_BUILD_DIST_DIR:-${PROJECT_ROOT}/dist}"
 APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' \
     "${PROJECT_ROOT}/packaging/macos/Info.plist" 2>/dev/null || true)"
 if [ -z "${APP_NAME}" ]; then
-    APP_NAME="ResearchAssistant"   # PlistBuddy 不可用时的兜底
+    APP_NAME="$(awk '
+        /<key>CFBundleName<\/key>/ { found=1; next }
+        found && /<string>/ {
+            sub(/.*<string>/, ""); sub(/<\/string>.*/, ""); print; exit
+        }
+    ' "${PROJECT_ROOT}/packaging/macos/Info.plist" 2>/dev/null || true)"
+fi
+if [ -z "${APP_NAME}" ]; then
+    APP_NAME="Nexus"   # PlistBuddy 与 Info.plist 均不可用时的兜底
 fi
 APP_PATH="${DIST_DIR}/${APP_NAME}.app"
 
