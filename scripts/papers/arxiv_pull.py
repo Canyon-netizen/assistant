@@ -518,13 +518,8 @@ def main() -> int:
         sub["max_results"] = args.max_results
         derived, skipped, note = info["derived"], info["skipped"], info.get("note", "")
         served = [d["label"] for d in derived]
-        # ⚠ 规则与词表对不上的那批要单独说 —— 那是**要改代码**的病因，
-        #   与「篇数不够」（等数据涨上来就好）不是一回事。
-        #   2026-10-07 那次 12 条规则全废，却因为 0 命中被 `if n:` 跳过，
-        #   skipped 里一条记录都没有 ⇒ 表面上「只是没数据」。
-        for m in info.get("missing") or []:
-            _log("   ⚠️ 规则失效：%s（%s）—— 库里的词表没有这个标签"
-                 % (m.get("label"), m.get("axis")))
+        for missing_tag in info.get("missing") or []:
+            _log("   ⚠️ %s" % missing_tag["reason"])
 
     _log("订阅：%s（%d 条检索式）" % (sub["name"], len(sub["keywords"])))
     for q in sub["keywords"]:
