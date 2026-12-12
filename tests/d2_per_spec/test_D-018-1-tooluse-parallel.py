@@ -246,14 +246,20 @@ class TestParallelism:
         ⇒ ⚠ 顺序实现下这条会**超时失败**（而不是挂死整个测试）。
         """
         async def scenario():
-            barrier = asyncio.Barrier(2)
+            # Python 3.10 兼容的两方同步栅栏（asyncio.Barrier 自 3.11 起提供）
+            arrived = 0
+            gate = asyncio.Event()
 
             class Waiting:
                 def __init__(self, name):
                     self.source = name
 
                 async def send(self, msg):
-                    await barrier.wait()
+                    nonlocal arrived
+                    arrived += 1
+                    if arrived >= 2:
+                        gate.set()
+                    await gate.wait()
                     return True
 
             hub = MultiBridgeHub([Waiting("a"), Waiting("b")])

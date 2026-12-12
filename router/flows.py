@@ -42,6 +42,12 @@ def _policy(ticket, step):
                          "outbound": False, "web_search": False})
 
 
+def _is_junction(path) -> bool:
+    """兼容 Python 3.10/3.11（os.path.isjunction 自 3.12 起提供）。"""
+    checker = getattr(os.path, "isjunction", None)
+    return bool(checker(path)) if checker is not None else False
+
+
 def _work_path(workdir, name):
     """工作目录根和各级父目录均不能是符号链接或 Windows 目录联接。"""
     root = workdir.resolve()
@@ -53,7 +59,7 @@ def _work_path(workdir, name):
             info = os.lstat(parent)
         except FileNotFoundError:
             continue
-        if (stat.S_ISLNK(info.st_mode) or os.path.isjunction(parent)
+        if (stat.S_ISLNK(info.st_mode) or _is_junction(parent)
                 or not parent.resolve().is_relative_to(root)):
             raise ValueError("产物是指向工作目录外的链接，拒绝")
     if not path.parent.resolve().is_relative_to(root):

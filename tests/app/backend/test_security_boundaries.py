@@ -313,7 +313,7 @@ def test_local_skills_dispatch_outside_the_event_loop(skill_api, name):
     assert (dispatched_name, dispatched_args) == (name, args)
     assert len(loop_threads) == 1
     assert worker != loop_threads[0]
-    assert [func.__name__ for func in offloaded] == ["_ensure_skills", "dispatch"]
+    assert [func.__name__ for func in offloaded] == ["_registry_for_skill", "dispatch"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])

@@ -121,8 +121,8 @@ class TestSkillCLIRun:
         args.name = skill_name
         args.command = "run"
 
-        # mock 外部依赖 - 使用 contextlib 避免嵌套问题
-        from contextlib import contextmanager
+        # mock 外部依赖 - 使用 ExitStack 确保每个 patcher 在退出时严格还原，避免污染全局 sqlite3/open/yaml
+        from contextlib import ExitStack, contextmanager
 
         @contextmanager
         def mock_all():
@@ -150,25 +150,18 @@ class TestSkillCLIRun:
                 ("json.load", None),
                 ("yaml.safe_load", {}),
             ]
-            started = []
-            try:
+            with ExitStack() as stack:
                 for target, return_value in mocks:
                     try:
                         if return_value is not None:
-                            m = patch(target, return_value=return_value)
+                            patcher = patch(target, return_value=return_value)
                         else:
-                            m = patch(target)
-                        started.append(m.start())
+                            patcher = patch(target)
+                        stack.enter_context(patcher)
                     except Exception:
                         # 模块不存在，跳过这个 mock
                         pass
                 yield
-            finally:
-                for m in reversed(started):
-                    try:
-                        m.stop()
-                    except Exception:
-                        pass
 
         with mock_all():
             import inspect

@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).parent.parent.parent
 DOCS = ROOT / "docs"
-INSTALLER = ROOT / "installer"
+INSTALLER_PACKAGING = ROOT / "packaging" / "installers"
 SCRIPTS = ROOT / "scripts" / "installer"
 
 # 确保 installer scripts 可被 import
@@ -26,16 +26,16 @@ sys.path.insert(0, str(ROOT))
 
 class TestE1MacPackaging:
     def test_dmg_script_exists(self):
-        assert (INSTALLER / "packaging" / "mac" / "dmg.sh").exists()
+        assert (INSTALLER_PACKAGING / "mac" / "dmg.sh").exists()
 
     def test_codesign_script_exists(self):
-        assert (INSTALLER / "packaging" / "mac" / "codesign.sh").exists()
+        assert (INSTALLER_PACKAGING / "mac" / "codesign.sh").exists()
 
     def test_notarize_script_exists(self):
-        assert (INSTALLER / "packaging" / "mac" / "notarize.sh").exists()
+        assert (INSTALLER_PACKAGING / "mac" / "notarize.sh").exists()
 
     def test_sparkle_xml_exists(self):
-        spark = INSTALLER / "packaging" / "mac" / "sparkle.xml"
+        spark = INSTALLER_PACKAGING / "mac" / "sparkle.xml"
         assert spark.exists()
         # 必须是 XML 格式
         import xml.etree.ElementTree as ET
@@ -43,41 +43,41 @@ class TestE1MacPackaging:
         ET.parse(spark)
 
     def test_dmg_script_has_hdiutil(self):
-        content = (INSTALLER / "packaging" / "mac" / "dmg.sh").read_text()
+        content = (INSTALLER_PACKAGING / "mac" / "dmg.sh").read_text()
         assert "hdiutil" in content
 
     def test_codesign_uses_developer_id(self):
-        content = (INSTALLER / "packaging" / "mac" / "codesign.sh").read_text()
+        content = (INSTALLER_PACKAGING / "mac" / "codesign.sh").read_text()
         assert "DEVELOPER_ID" in content
         assert "codesign" in content
 
 
 class TestE2WindowsPackaging:
     def test_nsis_script_exists(self):
-        assert (INSTALLER / "packaging" / "win" / "nsis.nsi").exists()
+        assert (INSTALLER_PACKAGING / "win" / "nsis.nsi").exists()
 
     def test_nsis_has_install_section(self):
-        content = (INSTALLER / "packaging" / "win" / "nsis.nsi").read_text()
+        content = (INSTALLER_PACKAGING / "win" / "nsis.nsi").read_text()
         assert 'Section "MainSection"' in content
         assert 'Section "Uninstall"' in content
 
     def test_signtool_ps1_exists(self):
-        assert (INSTALLER / "packaging" / "win" / "signtool.ps1").exists()
+        assert (INSTALLER_PACKAGING / "win" / "signtool.ps1").exists()
 
 
 class TestE3LinuxPackaging:
     def test_appimage_script_exists(self):
-        assert (INSTALLER / "packaging" / "linux" / "appimage.sh").exists()
+        assert (INSTALLER_PACKAGING / "linux" / "appimage.sh").exists()
 
     def test_flatpak_manifest_exists(self):
-        assert (INSTALLER / "packaging" / "linux" / "flatpak.yml").exists()
+        assert (INSTALLER_PACKAGING / "linux" / "flatpak.yml").exists()
 
     def test_deb_control_exists(self):
-        assert (INSTALLER / "packaging" / "linux" / "deb-package" / "control").exists()
+        assert (INSTALLER_PACKAGING / "linux" / "deb-package" / "control").exists()
 
     def test_systemd_service_exists(self):
-        assert (INSTALLER / "packaging" / "linux" / "systemd.service").exists()
-        content = (INSTALLER / "packaging" / "linux" / "systemd.service").read_text()
+        assert (INSTALLER_PACKAGING / "linux" / "systemd.service").exists()
+        content = (INSTALLER_PACKAGING / "linux" / "systemd.service").read_text()
         assert "[Unit]" in content
         assert "[Service]" in content
         assert "[Install]" in content
