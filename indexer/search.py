@@ -2468,7 +2468,7 @@ class PaperRetriever:
         return best, status
 
     def _fts_search(self, query: str, limit: int = 30, paper_scope: str = "",
-                    section: str = "") -> List[int]:
+                    section: str = "", *, bridge_matches: Optional[Dict[int, str]] = None) -> List[int]:
         """FTS5 全文：精确短语 + 放宽前缀两路，按精确优先的顺序拼在一起。
 
         精确那一路必须排在前面：前缀通配会把「扩散模型可控生成」这类
@@ -2478,8 +2478,9 @@ class PaperRetriever:
         `paper_scope` 透传给**两路**（见 `_scope_clause` 的说明）：
         漏掉任何一路的后果都是"作用域内 0 命中时全库照样返回结果"。
         """
-        exact = self._fts_exact(query, limit, paper_scope, section)
-        relaxed = self._fts_relaxed(query, limit, paper_scope, section)
+        bridge_options = {"bridge_matches": bridge_matches} if bridge_matches is not None else {}
+        exact = self._fts_exact(query, limit, paper_scope, section, **bridge_options)
+        relaxed = self._fts_relaxed(query, limit, paper_scope, section, **bridge_options)
         # 放宽路里已经在精确结果中的 chunk 不重复计入（保留精确路的位次）
         return exact + [cid for cid in relaxed if cid not in set(exact)]
 
@@ -2847,7 +2848,7 @@ class PaperRetriever:
                 pass
 
     def _fts_exact(self, query: str, limit: int, paper_scope: str = "",
-                   section: str = "") -> List[int]:
+                   section: str = "", *, bridge_matches: Optional[Dict[int, str]] = None) -> List[int]:
         """FTS5 精确逐字短语查询。
 
         `paper_scope` 非空时只在这一篇里找。**必须压进 SQL 而不是取回后过滤**：
@@ -2882,7 +2883,7 @@ class PaperRetriever:
             #     「用户看到『精确命中』却搜不到自己打的字」这条不变式。
             #   ⇒ 与 `_fts_search` **同形**的分级：短语优先、词级补足，
             #     并且仍然只发一条最终查询给「门控」用。
-            fts_q, _ = _fts_query_bridged(query)
+            fts_q, bridge_note = _fts_query_bridged(query)
             if not fts_q:
                 return []
             # ⚠ 2026-10-04：短语优先，**词级只作兜底**。
@@ -2903,20 +2904,18 @@ class PaperRetriever:
             #   「注意力机制」在作用域内短语 0 命中（实测 10/10 篇），
             #   正好走兜底 ⇒ 那个改善一条不少地保住。
             scope_sql, scope_args = _scope_clause(paper_scope, section)
-            rows = conn.execute(
-                "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?" +
-                scope_sql + " ORDER BY rank LIMIT ?",
-                (fts_q, *scope_args, limit)).fetchall()
-            if rows:
-                return [r[0] for r in rows]
-            body_q, _ = _fts_query_body_bridged(query)
-            if not body_q or body_q == fts_q:
-                return []
-            rows = conn.execute(
-                "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?" +
-                scope_sql + " ORDER BY rank LIMIT ?",
-                (body_q, *scope_args, limit)).fetchall()
-            return [r[0] for r in rows]
+            sql = ("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?" +
+                   scope_sql + " ORDER BY rank LIMIT ?")
+            rows = conn.execute(sql, (fts_q, *scope_args, limit)).fetchall()
+            if not rows:
+                body_q, bridge_note = _fts_query_body_bridged(query)
+                if not body_q or body_q == fts_q:
+                    return []
+                rows = conn.execute(sql, (body_q, *scope_args, limit)).fetchall()
+            chunk_ids = [row[0] for row in rows]
+            if bridge_matches is not None and bridge_note:
+                bridge_matches.update(dict.fromkeys(chunk_ids, bridge_note))
+            return chunk_ids
         except Exception:
             return []
         finally:
@@ -3069,7 +3068,7 @@ class PaperRetriever:
             return 0
 
     def _fts_relaxed(self, query: str, limit: int, paper_scope: str = "",
-                     section: str = "") -> List[int]:
+                     section: str = "", *, bridge_matches: Optional[Dict[int, str]] = None) -> List[int]:
         """FTS5 切块前缀查询（高召回那一路）。
 
         每块构造完先数一次命中数，超过噪音门控阈值就丢弃该块 ——
@@ -3109,6 +3108,7 @@ class PaperRetriever:
             #       注意力机制   4598 →  128 块（ 8.8% → 0.2%）
             #       图神经网络   8204 →  133 块（15.8% → 0.3%）
             en_phrases = _bridged_en_phrases(query)
+            bridge_note = None
             if en_phrases:
                 alt = " OR ".join(p + " *" for p in en_phrases)
                 # 同样过一遍噪音门控：万一某个译名在库里是泛用词，
@@ -3117,6 +3117,8 @@ class PaperRetriever:
                     alt = None
                 if alt and alt != fts_q:
                     fts_q = ("(%s) OR (%s)" % (fts_q, alt)) if fts_q else alt
+                    if bridge_matches is not None:
+                        bridge_note = _bridge_note(query)
             if not fts_q:
                 return []
             scope_sql, scope_args = _scope_clause(paper_scope, section)
@@ -3124,7 +3126,10 @@ class PaperRetriever:
                 "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?" +
                 scope_sql + " ORDER BY rank LIMIT ?",
                 (fts_q, *scope_args, limit)).fetchall()
-            return [r[0] for r in rows]
+            chunk_ids = [row[0] for row in rows]
+            if bridge_matches is not None and bridge_note:
+                bridge_matches.update(dict.fromkeys(chunk_ids, bridge_note))
+            return chunk_ids
         except Exception:
             return []
         finally:
@@ -3991,8 +3996,11 @@ class PaperRetriever:
                  exclude_chunks: Optional[Iterable[int]] = None,
                  section: str = "",
                  legs: Optional[Iterable[str]] = None,
+                 *, include_bridge: bool = False,
                  ) -> List[Dict[str, Any]]:
-        """`exclude_chunks`：**已经展示给用户、不要再来一遍**的 chunk_id。
+        """`include_bridge` 为正文 FTS 命中补充实际采用英文扩展的中文术语。
+
+        `exclude_chunks`：**已经展示给用户、不要再来一遍**的 chunk_id。
 
         ⚠ 2026-10-03 加。原先只有 `paper_overview`（降级路径）认这个集合，
         `retrieve` 完全不知道 —— 于是多轮阅读里有两类重复：
@@ -4138,7 +4146,9 @@ class PaperRetriever:
             self.semantic_status = {"state": "unavailable", "reason": self._vector_error
                                     or "嵌入后端没有返回查询向量"}
         # FTS 与向量腿都在候选排名前应用同一论文/小节限定。
-        fts_hits = self._fts_search(query, paper_scope=scope_ids, section=sec) \
+        bridge_matches: Dict[int, str] = {}
+        bridge_options = {"bridge_matches": bridge_matches} if include_bridge else {}
+        fts_hits = self._fts_search(query, paper_scope=scope_ids, section=sec, **bridge_options) \
             if leg_on("fts") else []
         # FTS 总在（向量挂了也能用）
         rankings.append(fts_hits)
@@ -4729,6 +4739,11 @@ class PaperRetriever:
         # 正文腿在本就是先放进来的，同分时仍然优先，且两次检索结果可复现。
         top.sort(key=lambda r: -float(r.get("score") or 0.0))
         del top[top_k:]
+        if bridge_matches:
+            for hit in top:
+                bridge_note = bridge_matches.get(hit["chunk_id"])
+                if bridge_note:
+                    hit["zh_bridge"] = bridge_note
         return top
 
 

@@ -216,6 +216,32 @@ describe('keyed toolview hole through the real machinery', () => {
     }
   })
 
+  it('shows English terms added to a Nexus search and ignores absent or unrecognized metadata', async () => {
+    const tool = 'mcp__nexus_research__papers_search'
+    const output = JSON.stringify({ items: [{ paper_id: '2610.00101v1' }], zh_bridge: '数据泄漏' })
+    const b = await bench([
+      toolResult(3, 'english-expansion', tool, '{}', { content: [{ type: 'text', text: output }] }),
+      toolResult(4, 'legacy-result', tool, '{}', { content: [{ type: 'text', text: '{"items":[]}' }] }),
+      toolResult(5, 'malformed-result', tool, '{}', { content: [{ type: 'text', text: '{"zh_bridge":true}' }] }),
+      toolResult(6, 'another-tool', 'mcp__another__papers_search', '{}', { content: [{ type: 'text', text: output }] }),
+    ])
+    try {
+      const view = b.runtime.renderRoot()
+      const hint = view.getByText('English search terms were added for 数据泄漏', { exact: true })
+      const row = hint.closest('[data-tool="' + tool + '"]')
+      if (!(row instanceof HTMLElement)) throw new Error('Missing paper search tool row')
+      expect(row.getAttribute('data-state')).toBe('ok')
+      expect(within(row).queryByText(/Selected \d+ paper/)).toBeNull()
+      expect(view.getAllByText(/English search terms were added/)).toHaveLength(1)
+      expect(view.getAllByText('Paper search')).toHaveLength(3)
+      expect(view.getAllByText('Tool call')).toHaveLength(1)
+      fireEvent.click(within(row).getByRole('button', { expanded: false }))
+      expect(within(row).getByText(/"zh_bridge":"数据泄漏"/)).toBeTruthy()
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
   it.each([
     ['document_render', 'Render document'],
     ['document_convert', 'Convert document'],

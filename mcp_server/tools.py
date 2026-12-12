@@ -153,7 +153,7 @@ def _scoped_search(conn, retriever, query, paper_ids, use_vector):
     matches = {}
     if eligible:
         hits = retriever.retrieve(query, top_k=len(eligible), use_vector=use_vector,
-                                  max_per_paper=1, paper_scope=eligible)
+                                  max_per_paper=1, paper_scope=eligible, include_bridge=True)
         for hit in hits:
             if hit["paper_id"] in available:
                 matches.setdefault(hit["paper_id"], hit)
@@ -217,11 +217,13 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
         raise ToolError("detail 必须是 concise 或 full：请选择摘要片段或完整命中块")
     scope = None
     if paper_ids is None:
-        hits = retriever.retrieve(query, top_k=cursor + k, use_vector=use_vector, max_per_paper=1)
+        hits = retriever.retrieve(query, top_k=cursor + k, use_vector=use_vector,
+                                  max_per_paper=1, include_bridge=True)
     else:
         hits, scope = _scoped_search(conn, retriever, query, paper_ids, use_vector)
+    page_hits = hits[cursor:cursor + k]
     items = []
-    for hit in hits[cursor:cursor + k]:
+    for hit in page_hits:
         item = _hit(conn, state_conn, hit, detail)
         if scope is not None:
             item["evidence_kind"] = hit["evidence_kind"]
@@ -240,6 +242,9 @@ def papers_search(conn, state_conn, retriever, query: str, k: int = 10,
               "next_cursor": cursor + k if has_more else None, "untrusted_text": True}
     if scope is not None:
         result["scope"] = scope
+    bridge_note = next((hit["zh_bridge"] for hit in page_hits if hit.get("zh_bridge")), None)
+    if bridge_note:
+        result["zh_bridge"] = bridge_note
     if notice:
         result["search_status"] = notice
     # The retriever attaches the same query-level counts to every hit.

@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 
 from db import connect
 from db.fts_shape import fts_insert_chunk
+from db.indexer.paper_schema import upsert_paper_meta_fts
 from mcp_server import server, state, tools
 from mcp_server.server import Service, TokenGate, build_app, build_server, serve
 
@@ -74,6 +75,57 @@ def test_search_exposes_reference_and_citation_filter_counts(dbs, library, servi
     assert result['items']
     assert all(item['section'] != 'References' and 'Smith, J.' not in item['why']
                for item in result['items'])
+
+
+def test_paper_search_only_reports_bridged_fulltext_evidence(service, library):
+    body, opening = library["ids"][:2]
+    title_only = "bridge-title-only"
+    title = "An overview of graph neural networks"
+    text = "Detecting data leakage requires a clear split between training and evaluation data. " * 8
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn, conn:
+        row = conn.execute(
+            "INSERT INTO chunks(paper_id,seq,text,section,tokens) VALUES (?,?,?,?,?)",
+            (body, 3, text, "Methods", len(text) // 4),
+        )
+        fts_insert_chunk(conn, row.lastrowid, text, body)
+        conn.execute("INSERT INTO papers(id,title,abstract) VALUES (?,?,?)", (title_only, title, title))
+        assert upsert_paper_meta_fts(conn, title_only, title, title)
+
+    async def search():
+        cases = [
+            {"query": "数据泄漏"},
+            {"query": "数据泄漏", "paper_ids": [body, opening]},
+            {"query": "数据泄漏", "paper_ids": [body, opening], "cursor": 1},
+            {"query": "data leakage"},
+            {"query": "图神经网络"},
+        ]
+        async with Client(build_server(service)) as client:
+            return [await client.call_tool("papers_search", args) for args in cases]
+
+    responses = anyio.run(search)
+    assert all(not response.is_error for response in responses)
+    unscoped, scoped, fallback, english, title_match = [response.structured_content for response in responses]
+    assert unscoped["items"][0]["paper_id"] == body
+    assert unscoped["zh_bridge"] == scoped["zh_bridge"] == "数据泄漏"
+    assert json.loads(responses[1].content[0].text)["zh_bridge"] == "数据泄漏"
+    assert scoped["scope"]["papers"] == [
+        {"paper_id": body, "status": "matched"},
+        {"paper_id": opening, "status": "opening_excerpt"},
+    ]
+    assert [item["evidence_kind"] for item in fallback["items"]] == ["opening_excerpt"]
+    assert "zh_bridge" not in fallback
+    assert english["items"][0]["paper_id"] == body
+    assert "zh_bridge" not in english
+    assert title_match["items"][0]["paper_id"] == title_only
+    assert title_match["items"][0]["section"] == "abstract"
+    assert "zh_bridge" not in title_match
+
+    with closing(connect(service.papers_db, ensure_schema=False)) as conn, conn:
+        conn.execute("DROP TABLE chunks_fts")
+    unavailable = service.papers_search("数据泄漏", paper_ids=[body])
+    assert unavailable["items"][0]["evidence_kind"] == "opening_excerpt"
+    assert unavailable["search_status"]["state"] == "no_index"
+    assert "zh_bridge" not in unavailable
 
 
 def test_scoped_paper_search_reports_matches_opening_excerpts_and_missing_ids(service, library):

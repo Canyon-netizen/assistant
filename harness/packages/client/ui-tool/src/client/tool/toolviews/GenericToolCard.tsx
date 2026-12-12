@@ -12,7 +12,7 @@ import { terminalCardModel, terminalFailed } from '../models/terminal-card-model
 import { webCardModel } from '../models/web-card-model.ts'
 import { formatResultImage, toolRowModel, type ToolRowVariant } from '../models/tool-call-model.ts'
 import { localizeAutoReviewDenial } from '../models/auto-review-denial.ts'
-import { NEXUS_PAPERS_SEARCH, presentNexusPaperScope } from '../models/nexus-paper-scope.ts'
+import { NEXUS_PAPERS_SEARCH, presentNexusPaperSearch } from '../models/nexus-paper-scope.ts'
 import { ToolRow } from '../components/ToolRow.tsx'
 
 /** Variant leading icons (figma table); all glyphs render at 14 inside the 16px leading box. */
@@ -51,7 +51,7 @@ export function GenericToolCard({
   const state = model.state === 'ok' && terminal !== null && terminalFailed(terminal)
     ? 'error'
     : model.state
-  const paperScope = state === 'ok' ? presentNexusPaperScope(toolName, model.output, t) : undefined
+  const paperSearch = state === 'ok' ? presentNexusPaperSearch(toolName, model.output, t) : undefined
   const singleFile = model.filePath !== undefined
   return (
     <ToolRow
@@ -62,12 +62,12 @@ export function GenericToolCard({
       toolName={toolName}
       icon={VARIANT_ICONS[model.variant]}
       title={t(toolName === NEXUS_PAPERS_SEARCH ? 'tool.paperScope.title' : model.titleKey)}
-      summary={paperScope?.summary ?? model.summary}
+      summary={paperSearch?.summary ?? model.summary}
       // Single-file tools never expose an args body — the path link is the only
       // args interaction. A card is not an args body: a read/write/edit row is
       // single-file AND carries a card, so the card expands under the path link.
       bodyRaw={singleFile || autoReview !== null ? null : model.bodyRaw}
-      output={autoReview?.output ?? paperScope?.output ?? model.output}
+      output={autoReview?.output ?? paperSearch?.output ?? model.output}
       errorSummary={autoReview?.summary ?? model.errorSummary}
       terminal={terminal}
       diff={diff}

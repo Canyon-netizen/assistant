@@ -17,7 +17,7 @@ async function scopedSearchSession(indexAvailable: boolean): Promise<string> {
   await using fixture = await openSyntheticSession('nexus-paper-scope-source')
   const { session } = fixture
   const callId = brandString<ToolCallId>('nexus-paper-scope-call')
-  const args = JSON.stringify({ query: 'experimental setup', paper_ids: [matched, opening, missing] })
+  const args = JSON.stringify({ query: '实验设置', paper_ids: [matched, opening, missing] })
   session.append('turn/start', { turn: 1 })
   const user = session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'Compare the experimental setup for these three papers.' }],
@@ -47,12 +47,14 @@ async function scopedSearchSession(indexAvailable: boolean): Promise<string> {
       { paper_id: opening, status: 'opening_excerpt' },
       { paper_id: missing, status: 'missing' },
     ] },
-    ...(!indexAvailable ? {
+    ...(indexAvailable ? {
+      zh_bridge: '实验设置',
+    } : {
       search_status: {
         state: 'no_index',
         message: '正文索引缺失或为空。请检查论文导入和正文索引状态，当前无法确认是否有正文命中。',
       },
-    } : {}),
+    }),
     untrusted_text: true,
   }
   session.append('tool/result', {
@@ -83,8 +85,16 @@ async function scopedSearchSession(indexAvailable: boolean): Promise<string> {
 }
 
 it.each([
-  { name: 'matched evidence', indexAvailable: true, summary: 'Selected 3 papers · Matched 1 · Missing 1' },
-  { name: 'unavailable index', indexAvailable: false, summary: 'Selected 3 papers · Matched 0 · Missing 1 · Full-text index unavailable' },
+  {
+    name: 'matched evidence',
+    indexAvailable: true,
+    summary: 'Selected 3 papers · Matched 1 · Missing 1 · English search terms were added for 实验设置',
+  },
+  {
+    name: 'unavailable index',
+    indexAvailable: false,
+    summary: 'Selected 3 papers · Matched 0 · Missing 1 · Full-text index unavailable',
+  },
 ])('shows $name and opening excerpts in the original conversation tool card', async ({ indexAvailable, summary }) => {
   const scaffold = await launchWebScaffold({})
   try {
