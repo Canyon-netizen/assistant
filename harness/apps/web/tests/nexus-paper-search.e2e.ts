@@ -48,10 +48,12 @@ describe('web e2e: paper search evidence', () => {
           research_focus: ['evaluation'],
         }))
       } else if (url.pathname === '/api/papers') {
-        const matchesBody = url.searchParams.has('q') && url.searchParams.get('scope') !== 'metadata'
+        const query = url.searchParams.get('q')
+        const matchesBody = query !== null && url.searchParams.get('scope') !== 'metadata'
         res.end(JSON.stringify({
           status: 'ok',
           papers: [matchesBody ? { ...paper, hit } : paper],
+          zh_bridge: matchesBody && query === '数据泄漏' ? '数据泄漏' : null,
           ...(matchesBody ? { hit_summary: { refs_only: 2, body_filter: 'on' } } : {}),
         }))
       } else if (url.pathname === '/api/papers/evidence') {
@@ -108,6 +110,30 @@ describe('web e2e: paper search evidence', () => {
     await page.getByText('Nearby text · Discussion', { exact: true }).waitFor()
     await page.getByText(hit.context.text, { exact: true }).waitFor()
     await page.close()
+  })
+
+  it('shows when the backend expands a Chinese search with English terms', async () => {
+    const page = await newEnglishPage(browser)
+    try {
+      await page.goto(scaffold.authenticatedUrl)
+      await page.getByRole('button', { name: 'Research', exact: true }).click()
+      await page.getByRole('button', { name: 'Papers & Alerts', exact: true }).click()
+      await page.getByText(paper.abstract, { exact: true }).waitFor()
+
+      const search = page.getByRole('searchbox')
+      const submit = page.getByRole('button', { name: 'Search', exact: true })
+      const hint = page.getByRole('status').filter({ hasText: 'English search terms were added for 数据泄漏' })
+      await search.fill('数据泄漏')
+      await submit.click()
+      await hint.waitFor()
+      await page.getByText(hit.text, { exact: true }).waitFor()
+
+      await search.fill('data leakage')
+      await submit.click()
+      await hint.waitFor({ state: 'hidden' })
+    } finally {
+      await page.close()
+    }
   })
 
   it('shows research ranking in the library and follows the backend basis when a query is added', async () => {

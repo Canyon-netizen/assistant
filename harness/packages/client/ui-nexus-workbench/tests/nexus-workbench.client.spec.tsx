@@ -108,6 +108,43 @@ describe('ui-nexus-workbench plugin', () => {
     expect(view.getByRole('button', { name: '新建手稿' })).toBeTruthy()
   })
 
+  it('shows English query expansion as a neutral library notice and clears it for a new search', async () => {
+    const fetcher = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1')
+      if (url.pathname === '/nexus/api/papers') {
+        const query = url.searchParams.get('q')
+        const expanded = query === '数据泄漏' && url.searchParams.get('scope') !== 'metadata'
+        return jsonResponse({
+          status: 'ok',
+          papers: [{ id: query ?? 'initial', title: query === '数据泄漏' ? 'Detection of data leakage' : 'Other papers' }],
+          zh_bridge: expanded ? '数据泄漏' : null,
+          hit_summary: expanded ? { refs_only: 0, body_filter: 'on', zh_bridge: '数据泄漏' } : null,
+        })
+      }
+      if (url.pathname === '/nexus/api/papers/stats') return jsonResponse({ papers: 1, chunks: 1, with_fulltext: 1 })
+      if (url.pathname === '/nexus/papers/zh-cache') return jsonResponse({ translations: {} })
+      return jsonResponse({})
+    })
+    const view = render(<NexusWorkbenchPage fetcher={fetcher} onStartChat={vi.fn()} t={t} />)
+    openTab(view, t('tab.papers'))
+
+    const search = view.getByRole('searchbox')
+    const submit = view.getByRole('button', { name: t('papers.searchButton') })
+    const hint = '已用英文术语扩展检索（数据泄漏）'
+    await view.findByRole('heading', { name: 'Other papers' })
+    expect(view.queryByText(hint)).toBeNull()
+
+    fireEvent.change(search, { target: { value: '数据泄漏' } })
+    fireEvent.click(submit)
+    expect((await view.findByText(hint)).getAttribute('role')).toBe('status')
+    await view.findByRole('heading', { name: 'Detection of data leakage' })
+
+    fireEvent.change(search, { target: { value: 'data leakage' } })
+    fireEvent.click(submit)
+    await view.findByRole('heading', { name: 'Other papers' })
+    expect(view.queryByText(hint)).toBeNull()
+  })
+
   it('uses the same coverage labels for badges and filters and combines them with local intake days', async () => {
     const papers = [
       { id: 'p-body', title: 'Evaluation with indexed text', body_grade: 'body', added: '2026-12-09' },

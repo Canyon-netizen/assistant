@@ -189,6 +189,8 @@ export interface NexusPapersResponse {
   readonly facets?: NexusPaperFacets
   readonly research_rank?: NexusResearchRanking | null
   readonly research_focus?: readonly string[] | null
+  /** Chinese query terms for which the search also used English terms. */
+  readonly zh_bridge?: string | null
   /** Full-text filtering measured before merging title and abstract results. */
   readonly hit_summary?: {
     readonly refs_only: number

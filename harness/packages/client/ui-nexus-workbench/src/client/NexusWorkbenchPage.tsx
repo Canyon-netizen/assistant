@@ -193,6 +193,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
   const [paperQuery, setPaperQuery] = useState('')
   const [paperFilters, setPaperFilters] = useState<PaperListFilters>({})
   const [paperFacets, setPaperFacets] = useState<NexusPapersResponse['facets']>()
+  const [paperQueryBridge, setPaperQueryBridge] = useState<NexusPapersResponse['zh_bridge']>()
   const [paperHitSummary, setPaperHitSummary] = useState<NexusPapersResponse['hit_summary']>()
   const [paperRanking, setPaperRanking] = useState<Pick<NexusPapersResponse, 'research_rank' | 'research_focus'>>()
   const [arxivImport, setArxivImport] = useState('')
@@ -291,6 +292,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
     setPapersLoading(true)
     setPapersFailed(false)
     setPapersDegraded(false)
+    setPaperQueryBridge(undefined)
     setPaperHitSummary(undefined)
     setPaperRanking(undefined)
     setTranslationFailed(false)
@@ -303,6 +305,7 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
       const loadedPapers = listRes.papers ?? []
       setPapers(loadedPapers)
       setPaperFacets(listRes.facets)
+      setPaperQueryBridge(listRes.zh_bridge)
       setPaperHitSummary(listRes.hit_summary)
       if (listRes.research_rank) setPaperRanking(listRes)
       setPapersDegraded(Boolean(listRes.degraded))
@@ -782,6 +785,9 @@ export function NexusWorkbenchPage({ onStartChat, onOpenReadingSession, fetcher 
               <PaperResearchRankSummary summary={paperRanking.research_rank} focus={paperRanking.research_focus} t={t} />
             )}
             {papersSub === 'library' && papersDegraded && <p role="status">{t('papers.partialResults')}</p>}
+            {papersSub === 'library' && paperQueryBridge && (
+              <p role="status">{t('papers.englishQueryExpansion', { terms: paperQueryBridge })}</p>
+            )}
             {papersSub === 'library' && paperHitSummary && (
               paperHitSummary.body_filter === 'on'
                 ? paperHitSummary.refs_only > 0 && (
