@@ -67,6 +67,21 @@ class TestNoFalseGreenEndToEnd:
         # 序列化的结果里也带着，前端才有东西可读
         # （方法名是 summary() 不是 to_dict() —— 第一版写错了，
         #   AttributeError 直接把这条用例变成"测试自己坏了"）
-        d = run.summary()
-        rep = [s for s in d["steps"] if s["id"] == "report"]
-        assert rep and rep[0]["warning"], d["steps"]
+        report_summary = next(step for step in run.summary()["steps"] if step["id"] == "report")
+        assert report_summary["warning"] == r.warning
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.backend.workflows_api import register_workflow_routes
+
+        app = FastAPI()
+        register_workflow_routes(app)
+        with TestClient(app) as client:
+            response = client.get("/api/workflows/runs")
+        assert response.status_code == 200
+        saved = next(item for item in response.json()["runs"] if item["run_id"] == run.run_id)
+        assert saved["name"] == "citation_audit"
+        assert saved["status"] == "partial"
+        report_step = next(step for step in saved["steps"] if step["id"] == "report")
+        assert report_step["warning"] == report_summary["warning"]

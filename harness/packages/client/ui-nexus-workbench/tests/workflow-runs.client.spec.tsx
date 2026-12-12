@@ -33,10 +33,14 @@ it('shows saved step warnings, acceptance failures and execution errors separate
           { id: 'clean', status: 'ok', accept: 'passed' },
           { id: 'report', status: 'ok', warning: '有输入证据没有解析。' },
           { id: 'verify', status: 'ok', accept: 'failed', accept_detail: '输出只有 120 字符。' },
-          { id: 'network', status: 'failed', error: '文献服务不可用。' },
+          { id: 'network', status: 'failed', error: '文献服务不可用。', warning: '正在使用缓存输入。' },
         ],
       }, {
-        run_id: 'run-clean', name: '干净运行', status: 'ok', steps: [{ id: 'check', status: 'ok', accept: 'passed' }],
+        run_id: 'run-clean', name: '干净运行', status: 'ok', steps: [{ id: 'check', status: 'ok', accept: 'passed', warning: '   ' }],
+      }, {
+        run_id: 'run-legacy', workflow: 'older_run', status: 'ok', steps: [{ id: 'render', status: 'ok', warning: '输出被截断。' }],
+      }, {
+        run_id: 'run-id-only', status: 'ok', steps: [{ id: 'done', status: 'ok' }],
       }] })
     }
     return Response.json({ templates: [template] })
@@ -46,7 +50,7 @@ it('shows saved step warnings, acceptance failures and execution errors separate
   const run = (await view.findByText('证据核查', { exact: true })).closest('article')!
   const audit = within(run)
   expect(audit.getByText('部分完成', { exact: true })).toBeTruthy()
-  expect(audit.getByText('1 个步骤有警告')).toBeTruthy()
+  expect(audit.getByText('2 个步骤有警告')).toBeTruthy()
   expect(audit.getByText('1 个步骤未通过验收')).toBeTruthy()
   expect(run.querySelector('details')?.open).toBe(true)
 
@@ -59,9 +63,22 @@ it('shows saved step warnings, acceptance failures and execution errors separate
   const failed = within(audit.getByText('network', { exact: true }).closest('li')!)
   expect(failed.getByText('执行失败', { exact: true })).toBeTruthy()
   expect(failed.getByText('文献服务不可用。')).toBeTruthy()
+  expect(failed.getByText('正在使用缓存输入。')).toBeTruthy()
   const clean = within(audit.getByText('clean', { exact: true }).closest('li')!)
   expect(clean.getByText('通过验收', { exact: true })).toBeTruthy()
-  expect(within(view.getByText('干净运行').closest('article')!).queryByText(/警告/)).toBeNull()
+
+  const cleanCard = view.getByRole('article', { name: '干净运行' })
+  expect(cleanCard.querySelector('details')?.open).toBe(false)
+  expect(within(cleanCard).queryByText(/警告/)).toBeNull()
+
+  const legacyCard = view.getByRole('article', { name: 'older_run' })
+  expect(legacyCard.querySelector('details')?.open).toBe(true)
+  expect(within(legacyCard).getAllByText('完成，有警告')).toHaveLength(2)
+  expect(within(legacyCard).getByText('1 个步骤有警告')).toBeTruthy()
+
+  const idOnlyCard = view.getByRole('article', { name: 'run-id-only' })
+  expect(idOnlyCard.querySelector('details')?.open).toBe(false)
+  expect(within(idOnlyCard).getAllByText('已完成', { exact: true })).toHaveLength(2)
 })
 
 it('displays an acceptance reason only once when it is already in a step warning', async () => {

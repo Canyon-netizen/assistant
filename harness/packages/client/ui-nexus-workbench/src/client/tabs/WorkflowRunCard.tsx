@@ -51,7 +51,7 @@ function RunBadge({ state, t }: { readonly state: Badge; readonly t: Translate }
 function stepBadge(step: NexusWorkflowRunStep): Badge {
   if (step.status !== 'ok') return statusBadge(step.status)
   if (step.accept === 'failed') return { label: 'orch.wfAcceptanceFailed', tone: 'warn' }
-  if (step.warning) return { label: 'orch.wfCompletedWithWarning', tone: 'warn' }
+  if (step.warning?.trim()) return { label: 'orch.wfCompletedWithWarning', tone: 'warn' }
   if (step.accept === 'passed') return { label: 'orch.wfAcceptancePassed', tone: 'ok' }
   if (step.accept_declared && !step.accept) return { label: 'orch.wfAcceptanceUnknown', tone: 'warn' }
   return statusBadge(step.status)
@@ -158,7 +158,7 @@ export function WorkflowRunCard({ run, fetcher, t, onFinished }: WorkflowRunCard
   }
 
   const steps = current.steps ?? []
-  const warnings = steps.filter(step => step.warning).length
+  const warnings = steps.filter(step => step.warning?.trim()).length
   const failures = current.acceptance?.failed ?? steps.filter(step => step.accept === 'failed').length
   const stoppingRun = active && (current.stop_requested || stopRequested)
   let state = statusBadge(current.status)
@@ -211,19 +211,22 @@ export function WorkflowRunCard({ run, fetcher, t, onFinished }: WorkflowRunCard
         <details open={active || warnings > 0 || failures > 0 || steps.some(step => step.status === 'failed')}>
           <summary className={css.workflowStepSummary}>{t('orch.wfSteps')}</summary>
           <ul className={css.workflowStepList}>
-            {steps.map(step => (
-              <li key={step.id} className={css.workflowStep}>
-                <div className={css.cardHeader}>
-                  <span>{step.id}</span>
-                  <RunBadge state={stepBadge(step)} t={t} />
-                </div>
-                {step.warning && <p className={css.meta}>{step.warning}</p>}
-                {step.error && <p className={css.meta}>{step.error}</p>}
-                {step.accept === 'failed' && step.accept_detail && !step.warning?.includes(step.accept_detail) && (
-                  <p className={css.meta}>{step.accept_detail}</p>
-                )}
-              </li>
-            ))}
+            {steps.map(step => {
+              const warning = step.warning?.trim()
+              return (
+                <li key={step.id} className={css.workflowStep}>
+                  <div className={css.cardHeader}>
+                    <span>{step.id}</span>
+                    <RunBadge state={stepBadge(step)} t={t} />
+                  </div>
+                  {warning && <p className={css.meta}>{warning}</p>}
+                  {step.error && <p className={css.meta}>{step.error}</p>}
+                  {step.accept === 'failed' && step.accept_detail && !warning?.includes(step.accept_detail) && (
+                    <p className={css.meta}>{step.accept_detail}</p>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </details>
       )}
