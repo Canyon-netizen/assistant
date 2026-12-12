@@ -112,6 +112,8 @@ jobs:
           test -x "$app/MacOS/Nexus"
           python scripts/write_source_manifest.py --check-electron "$mount/Nexus.app"
           export NEXUS_PACKAGED_RECOVERY_BINARY="$app/Resources/nexus-backend/Nexus"
+          ASSISTANT_RELEASE_APP_PATH="$mount/Nexus.app" python -m pytest -q tests/e1/test_install_doc.py \
+            -k 'test_built_app_has_the_documented_min_version or test_download_page_matches_documented_minimum_version'
           python -m pytest -q tests/app/test_project_recovery_acceptance.py --junitxml=validation/project-recovery.xml
 
       - name: Build and verify the Windows Electron candidate

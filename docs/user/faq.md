@@ -6,7 +6,7 @@
 
 ### 1. 支持哪些系统？
 
-macOS 12+、Windows 10 1809+、主流 Linux 发行版（Ubuntu 20.04+、Debian 11+、Fedora 38+、Arch）。
+macOS 15.0+（Sequoia，Apple Silicon 桌面安装包）、Windows 10 1809+、主流 Linux 发行版（Ubuntu 20.04+、Debian 11+、Fedora 38+、Arch）。
 
 ### 2. 安装需要管理员权限吗？
 

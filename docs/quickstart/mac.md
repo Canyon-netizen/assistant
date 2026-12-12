@@ -2,9 +2,9 @@
 
 ## 1. 系统要求
 
-- macOS 12 Monterey 或更高
+- Nexus 桌面安装包需要 macOS 15.0 Sequoia 或更高
 - 16 GB 内存（推荐 48 GB 以运行 Qwen3-27B Q4_K_M）
-- Apple Silicon 或 Intel
+- Nexus 桌面安装包需要 Apple Silicon
 
 ## 2. 安装
 

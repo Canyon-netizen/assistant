@@ -176,6 +176,8 @@ export function createElectronBuilderConfig(
       ...(packagesWindows ? [{ from: fileURLToPath(new URL('../resources/tray-windows.ico', import.meta.url)), to: 'tray.ico' }] : []),
     ],
     mac: {
+      ...(nexusVersion !== undefined && resolvedPlatform === 'darwin' && resolvedArch === 'arm64'
+        ? { minimumSystemVersion: '15.0' } : {}),
       icon: fileURLToPath(new URL('../resources/icon-macos.png', import.meta.url)),
       category: 'public.app-category.developer-tools',
       // macOS matches the application locale against this bundle, not Electron Framework resources.

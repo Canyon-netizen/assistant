@@ -11,7 +11,7 @@
 - [ ] 检查公证凭据：`xcrun notarytool history --keychain-profile AC_PASSWORD`
 - [ ] 检查 Sparkle/Squirrel 的 Ed25519 私钥可读取
 - [ ] 升级依赖并跑全量回归：`pytest -q && bash scripts/e2e.sh`
-- [ ] 确认最低系统要求未被意外抬高（macOS 12+ / Win10 1809+ / glibc 2.31+）
+- [ ] 确认最低系统要求未被意外抬高（macOS 15.0+ / Win10 1809+ / glibc 2.31+）
 
 ## 1. 版本推进（发布当天 T-60min）
 

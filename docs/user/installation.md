@@ -4,7 +4,7 @@ macOS、Windows 和 Linux 都可以从源码启动浏览器工作台。macOS App
 
 ## 安装桌面应用
 
-- **macOS Apple Silicon**。打开发布页的 DMG，把 `Nexus.app` 拖到「应用程序」。安装来源确认后，按系统提示允许打开。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
+- **macOS Apple Silicon**。Nexus DMG 需要 macOS 15.0 Sequoia 或更高版本。打开发布页的 DMG，把 `Nexus.app` 拖到「应用程序」。安装来源确认后，按系统提示允许打开。 [Apple 的打开说明](https://support.apple.com/en-us/102445)
 - **Windows x64**。运行发布页的 Nexus Windows 安装程序，从开始菜单打开 Nexus。
 - **Linux**。为 AppImage 增加执行权限后从终端运行，或解压发行归档并运行 `AppDir/AppRun`。需要界面时按下一节启动浏览器工作台。工作台和科研 API 可通过 `ASSISTANT_DATA_DIR` 指向同一数据目录。
 
