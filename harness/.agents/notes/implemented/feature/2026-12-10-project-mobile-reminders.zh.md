@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[English](2026-12-10-project-mobile-reminders.md) | 中文
+
 ## Problem
 
 两次定时检查可能看到同一项到期待办。进程也可能在 IM 平台处理请求时中断。重试会有重复推送提醒的可能。

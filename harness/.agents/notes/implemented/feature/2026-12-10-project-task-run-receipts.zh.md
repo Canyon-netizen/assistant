@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[English](2026-12-10-project-task-run-receipts.md) | 中文
+
 ## Problem
 
 SuperAgent 的任务可能在结束前耗尽配额并切换模型。任务行记录的是当前 Worker 和审批状态。核查早先的执行需要查看当时调度的提供方与那一轮的结果。

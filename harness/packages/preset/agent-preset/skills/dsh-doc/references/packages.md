@@ -145,6 +145,8 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 | `@deepseek-ai/dsh-client-ui-user-questions` | no | Web ask_user_question composer takeover and plan-review presentation UI |
 | `@deepseek-ai/dsh-client-ui-workflow-run` | no | Durable workflow-run Conversation Node and nested member disclosure for dsh web |
 | `@deepseek-ai/dsh-client-ui-workspace` | no | Workspace picker plugin: one WorkspacePicker registered into the sidebar and empty-state workspace slots |
+| `@nexus/dsh-client-ui-brand` | no | Nexus brand mark, wordmark, and home hero mark for DSH-based Research Workspace |
+| `@nexus/dsh-client-ui-nexus-workbench` | no | Nexus left-sidebar research workbench panel (Papers, Daily Alerts, GPU Cluster Monitor, Quota Center, and MCP Tools) |
 
 ## compaction
 
@@ -353,6 +355,7 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 | `@deepseek-ai/dsh-host-plugin-inventory` | no | Read-only Remote projection of current Cordis Loader plugin state |
 | `@deepseek-ai/dsh-host-product-telemetry-otel` | yes | Explicit product usage events exported through OpenTelemetry HTTP logs |
 | `@deepseek-ai/dsh-host-webserver` | yes | Web route-registration plugin: HTTP and upgrade routes, per-Peer index transform taps, and static dist fallback |
+| `@nexus/dsh-host-nexus-bridge` | yes | Host bridge connecting Nexus DSH to the local assistant Python research backend and managed nexus_research MCP server |
 
 ## interaction
 
@@ -384,6 +387,7 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 | `@deepseek-ai/dsh-llm-retry` | yes | Provider-routed LLM request retry policy for the DeepSeek Harness |
 | `@deepseek-ai/dsh-plugin-package-inventory-deepseek` | yes | Active Loader-backed plugin package inventory for official DeepSeek LLM API requests |
 | `@deepseek-ai/dsh-token-meter` | yes | Replay-aware token measurement service (ctx.tokenMeter) for the DeepSeek Harness |
+| `@nexus/dsh-llm-cli` | yes | Nexus local CLI LLM adapter supporting Codex CLI (app-server) and MiniMax Code CLI (mcode acp) |
 
 ## lsp
 

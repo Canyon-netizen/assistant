@@ -2,6 +2,8 @@
 
 Status: implemented
 
+English | [中文](2026-12-10-project-mobile-reminders.zh.md)
+
 ## Problem
 
 Two scheduler passes can see the same due task. A process can also stop while an IM provider is handling a request. Retrying that request can send a duplicate reminder.

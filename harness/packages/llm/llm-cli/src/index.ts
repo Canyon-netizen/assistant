@@ -106,10 +106,15 @@ export const name = 'llm-cli'
 export const inject = ['llm']
 
 export interface Config {
+  /** Path to an executable Codex CLI, with discovery when empty. */
   readonly codexBinary: string
+  /** Path to an executable MiniMax Code CLI, with discovery when empty. */
   readonly minimaxBinary: string
+  /** Register the Codex route when a Codex executable is detected. */
   readonly enableCodex: boolean
+  /** Register the on-demand MiniMax route when a MiniMax Code executable is detected. */
   readonly enableMinimax: boolean
+  /** Time budget in milliseconds for a CLI model turn. */
   readonly timeoutMs: number
 }
 

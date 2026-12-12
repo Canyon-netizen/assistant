@@ -6340,6 +6340,57 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-workspace-changes -->
 
+<!-- BEGIN GENERATED config-catalog:@nexus/dsh-host-nexus-bridge -->
+<a id="nexusdsh-host-nexus-bridge"></a>
+
+## `@nexus/dsh-host-nexus-bridge`
+
+- `inject`: `webServer`
+- `source`: [`packages/host/nexus-bridge/src/index.ts:83`](../packages/host/nexus-bridge/src/index.ts)
+
+```ts config-catalog
+/** Host bridge configuration. */
+export interface Config {
+  /** Loopback URL of the local assistant Python backend (default `http://127.0.0.1:7860`). */
+  readonly backendUrl: string
+  /** Optional path to the `assistant` repository directory. */
+  readonly assistantDir: string
+  /** Whether to auto-spawn and register `assistant/mcp_server` into `ctx.mcpManager`. */
+  readonly mcpAutoStart: boolean
+  /** Whether to auto-spawn the local Python backend when offline. */
+  readonly backendAutoStart: boolean
+  /** Timeout in milliseconds for proxied loopback HTTP requests. */
+  readonly requestTimeoutMs: number
+  /** Minimum timeout in milliseconds for explicit paper statistics requests. */
+  readonly paperStatsTimeoutMs: number
+}
+```
+<!-- END GENERATED config-catalog:@nexus/dsh-host-nexus-bridge -->
+
+<!-- BEGIN GENERATED config-catalog:@nexus/dsh-llm-cli -->
+<a id="nexusdsh-llm-cli"></a>
+
+## `@nexus/dsh-llm-cli`
+
+- `inject`: `llm`
+- `source`: [`packages/llm/llm-cli/src/index.ts:108`](../packages/llm/llm-cli/src/index.ts)
+
+```ts config-catalog
+export interface Config {
+  /** Path to an executable Codex CLI, with discovery when empty. */
+  readonly codexBinary: string
+  /** Path to an executable MiniMax Code CLI, with discovery when empty. */
+  readonly minimaxBinary: string
+  /** Register the Codex route when a Codex executable is detected. */
+  readonly enableCodex: boolean
+  /** Register the on-demand MiniMax route when a MiniMax Code executable is detected. */
+  readonly enableMinimax: boolean
+  /** Time budget in milliseconds for a CLI model turn. */
+  readonly timeoutMs: number
+}
+```
+<!-- END GENERATED config-catalog:@nexus/dsh-llm-cli -->
+
 ## 无配置的可加载插件
 
 这些插件通过 `cordis.yml` 中不含 `config:` 块的条目加载；它们未声明任何配置接口。
@@ -6486,6 +6537,8 @@ export interface Config {
 | `@deepseek-ai/dsh-tools` | `systemPrompt` | [`packages/core/tools/src/index.ts`](../packages/core/tools/src/index.ts) |
 | `@deepseek-ai/dsh-user-questions` | — | [`packages/interaction/user-questions/src/index.ts`](../packages/interaction/user-questions/src/index.ts) |
 | `@deepseek-ai/dsh-webhook` | `agents` · `agentDefaultModel` · `agentPresets` · `permissionPresets` · `sessionTitle` · `workspaceRegistry` | [`packages/experimental/webhook/src/index.ts`](../packages/experimental/webhook/src/index.ts) |
+| `@nexus/dsh-client-ui-brand` | — | [`packages/client/ui-brand-nexus/src/index.ts`](../packages/client/ui-brand-nexus/src/index.ts) |
+| `@nexus/dsh-client-ui-nexus-workbench` | — | [`packages/client/ui-nexus-workbench/src/index.ts`](../packages/client/ui-nexus-workbench/src/index.ts) |
 <!-- END GENERATED config-catalog:no-config -->
 
 ## Seam 包（不可直接加载）
