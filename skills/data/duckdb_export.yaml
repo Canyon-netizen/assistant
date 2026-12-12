@@ -39,10 +39,13 @@ output_schema:
     bytes: { type: integer }
     rows_written: { type: integer }
     execution_ms: { type: number }
+    error: { type: string }
+    hint: { type: string }
+    unavailable: { type: boolean }
 
 failure_handling:
   retry_count: 0
-  fallback: "目标已存在且 overwrite=false 时报 FileExistsError，不自动改名"
+  fallback: "缺少 duckdb 时返回错误。目标已存在且 overwrite=false 时报 FileExistsError。"
 
 cost_estimate:
   tokens_per_call: 0

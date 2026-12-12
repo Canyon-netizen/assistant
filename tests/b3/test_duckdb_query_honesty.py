@@ -21,9 +21,14 @@
 import pytest
 
 from skills.data import duckdb_query
-from workflows.engine import _classify_result        
+from workflows.engine import _classify_result
 
 _FABRICATED = "sample_1"
+
+
+@pytest.fixture(autouse=True)
+def no_duckdb(monkeypatch):
+    monkeypatch.setattr(duckdb_query, "HAS_DUCKDB", False)
 
 
 def _assert_honest(result, label):
@@ -92,3 +97,66 @@ def test_to_dict():
     d = duckdb_query.to_dict(None)
     assert d["name"] == "duckdb_query"
     assert d["version"] == "1.0.0"
+
+
+@pytest.fixture
+def real_duckdb_csv(monkeypatch, tmp_path):
+    pytest.importorskip("duckdb")
+    monkeypatch.setattr(duckdb_query, "HAS_DUCKDB", True)
+    csv_path = tmp_path / "sample.csv"
+    csv_path.write_text("id,name\n1,foo\n2,bar\n", encoding="utf-8")
+    return csv_path
+
+
+def test_real_duckdb_allows_single_select_with_semicolon(real_duckdb_csv):
+    result = duckdb_query.run(
+        str(real_duckdb_csv),
+        "WITH filtered AS (SELECT id, name FROM data WHERE id >= 2) SELECT * FROM filtered;",
+    )
+    assert result["rows"] == [{"id": 2, "name": "bar"}]
+    assert result["row_count"] == 1
+
+
+def test_real_duckdb_rejects_parenthesis_breakout(real_duckdb_csv, tmp_path):
+    evil = tmp_path / "evil_query_breakout.csv"
+    with pytest.raises((PermissionError, ValueError)):
+        duckdb_query.run(str(real_duckdb_csv), f"SELECT 1) TO '{evil}' --")
+    assert not evil.exists()
+
+
+def test_real_duckdb_rejects_multistatement_copy_injection(real_duckdb_csv, tmp_path):
+    evil = tmp_path / "evil_query_multi.csv"
+    with pytest.raises(PermissionError):
+        duckdb_query.run(str(real_duckdb_csv), f"SELECT 1; COPY (SELECT 1) TO '{evil}'")
+    assert not evil.exists()
+
+
+@pytest.mark.parametrize(
+    "query_template",
+    [
+        "COPY (SELECT 1) TO '{evil}'",
+        "ATTACH '{evil}' AS evil_db",
+        "PRAGMA database_list",
+        "SET memory_limit='128MB'",
+        "INSTALL httpfs",
+        "LOAD httpfs",
+        "CREATE TABLE evil_tbl (id INT)",
+        "DROP VIEW data",
+        "INSERT INTO data VALUES (9, 'x')",
+        "UPDATE data SET name='x'",
+        "DELETE FROM data",
+        "EXPLAIN SELECT * FROM data",
+        "EXPLAIN ANALYZE COPY (SELECT 1) TO '{evil}'",
+    ],
+)
+def test_real_duckdb_rejects_non_select_statements(real_duckdb_csv, tmp_path, query_template):
+    evil = tmp_path / "evil_query_stmt.out"
+    with pytest.raises(PermissionError):
+        duckdb_query.run(str(real_duckdb_csv), query_template.format(evil=evil))
+    assert not evil.exists()
+
+
+@pytest.mark.parametrize("empty_query", ["", "   ", ";;;", "-- comment only"])
+def test_real_duckdb_rejects_empty_or_comment_only_queries(real_duckdb_csv, empty_query):
+    with pytest.raises(ValueError):
+        duckdb_query.run(str(real_duckdb_csv), empty_query)

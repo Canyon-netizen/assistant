@@ -434,7 +434,7 @@ class TestSkillAutoDiscovery:
         assert has_run_function(module), f"{skill_name} 缺少 run 函数"
 
     @pytest.mark.parametrize("skill_name", SKILL_MODULES)
-    def test_skill_call_run(self, skill_name: str, tmp_path: Path):
+    def test_skill_call_run(self, skill_name: str, tmp_path: Path, monkeypatch):
         """测试 skill.run() 可调用：外部边界被 mock 掉，调用本身要么返回结构化结果，
         要么按 EXPECTED_INPUT_ERRORS 明确拒绝非法入参。
 
@@ -443,6 +443,7 @@ class TestSkillAutoDiscovery:
         module = import_skill_module(skill_name)
         run_func = module.run
         params = build_run_params(module, run_func)
+        is_duckdb = skill_name in {"duckdb_query", "duckdb_export"}
         if skill_name in {"parquet_meta", "parquet_ops"}:
             pa = pytest.importorskip("pyarrow")
             pq = pytest.importorskip("pyarrow.parquet")
@@ -452,6 +453,14 @@ class TestSkillAutoDiscovery:
         elif skill_name == "latex_render":
             pytest.importorskip("matplotlib")
             params.update(latex="x^2 + 1", engine="mathtext", out_dir=str(tmp_path))
+        elif is_duckdb:
+            source = tmp_path / "sample.csv"
+            source.write_text("id,label\n1,fixture\n", encoding="utf-8")
+            params.update(path=str(source), query="SELECT id FROM data")
+            if skill_name == "duckdb_export":
+                output = tmp_path / "export.parquet"
+                monkeypatch.setattr(module, "ALLOWED_ROOTS", (tmp_path,))
+                params["out_path"] = str(output)
 
         expected = EXPECTED_INPUT_ERRORS.get(skill_name)
         defect = KNOWN_SKILL_DEFECTS.get(skill_name)
@@ -489,6 +498,17 @@ class TestSkillAutoDiscovery:
         assert not isinstance(result, MagicMock), f"{skill_name} run() 返回了未还原的 MagicMock"
         assert _result_is_structured(result), \
             f"{skill_name} run() 返回类型不支持: {type(result)}"
+        if is_duckdb:
+            if not module.HAS_DUCKDB:
+                assert "duckdb" in result["error"]
+                assert not result.get("rows")
+                if skill_name == "duckdb_export":
+                    assert not output.exists()
+            elif skill_name == "duckdb_query":
+                assert result["rows"] == [{"id": 1}]
+            else:
+                assert result["rows_written"] == 1
+                assert result["bytes"] == output.stat().st_size > 0
 
     @pytest.mark.parametrize("skill_name", SKILL_MODULES)
     def test_skill_has_register(self, skill_name: str):

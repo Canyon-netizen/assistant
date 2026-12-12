@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List
 
 SKILL_NAME = "duckdb_export"
@@ -14,43 +15,38 @@ try:
 except ImportError:
     HAS_DUCKDB = False
 
-from skills.data.duckdb_query import _reader
+from skills.data.duckdb_query import _register_source, _validate_select_query
 
 ALLOWED_ROOTS = (Path.home() / "data", Path.cwd() / "data", Path.cwd() / "out")
+_EXPORT_VIEW = "_export_result"
 _COPY_OPTS = {"parquet": "(FORMAT PARQUET, COMPRESSION ZSTD)",
               "csv": "(FORMAT CSV, HEADER true)",
               "json": "(FORMAT JSON)"}
 
 
 def _guard_out_path(out_path: str, overwrite: bool) -> Path:
-    """输出路径必须落在白名单目录里，且默认不覆盖。"""
+    """输出路径必须严格落在白名单目录内、不能是目录，且默认不覆盖。"""
+    if not isinstance(out_path, str) or not out_path.strip():
+        raise ValueError("out_path 必须是非空路径字符串")
     out = Path(out_path).expanduser().resolve()
-    if not any(out.is_relative_to(root.resolve()) for root in ALLOWED_ROOTS):
-        raise PermissionError(f"输出目录不在白名单内: {out.parent}（允许: {ALLOWED_ROOTS}）")
+    if not any(out != root.resolve() and out.is_relative_to(root.resolve()) for root in ALLOWED_ROOTS):
+        raise PermissionError(f"输出路径必须严格位于白名单目录内: {out}（允许根目录: {ALLOWED_ROOTS}）")
+    if out.is_dir():
+        raise IsADirectoryError(f"输出路径是已存在的目录，必须指向文件: {out}")
     if out.exists() and not overwrite:
         raise FileExistsError(f"{out} 已存在；需要覆盖请显式传 overwrite=true")
-    out.parent.mkdir(parents=True, exist_ok=True)
     return out
-
-
-def _mock_result(out_path: str, format: str) -> Dict[str, Any]:
-    """当没有 duckdb 时返回 mock 数据。"""
-    return {
-        "out_path": out_path,
-        "format": format,
-        "bytes": 1024,
-        "rows_written": 10,
-        "execution_ms": 5.0,
-        "_warning": "duckdb not installed, returning mock data",
-    }
 
 
 def run(query: str, path: str, out_path: str, extra_paths: List[str] | None = None,
         format: str = "parquet", overwrite: bool = False) -> Dict[str, Any]:
     """执行 SELECT 并把结果 COPY 到文件。"""
     if not HAS_DUCKDB:
-        # 优雅降级
-        return _mock_result(out_path, format)
+        return {
+            "error": "duckdb 未安装，无法导出文件",
+            "hint": "pip install duckdb",
+            "unavailable": True,
+        }
 
     if format not in _COPY_OPTS:
         raise ValueError(f"不支持 format={format!r}，可选: {sorted(_COPY_OPTS)}")
@@ -59,18 +55,33 @@ def run(query: str, path: str, out_path: str, extra_paths: List[str] | None = No
     t0 = time.perf_counter()
     con = duckdb.connect(database=":memory:")
     try:
+        clean_query = _validate_select_query(con, query)
         for i, src in enumerate([path] + list(extra_paths or [])):
             view = "data" if i == 0 else f"data{i + 1}"
-            con.execute(f"CREATE OR REPLACE VIEW {view} AS SELECT * FROM {_reader(src)}(?)", [src])
-        rows_written = con.execute(f"SELECT COUNT(*) FROM ({query})").fetchone()[0]
-        con.execute(f"COPY ({query}) TO ? {_COPY_OPTS[format]}", [str(out)])
+            _register_source(con, view, src)
+
+        con.sql(clean_query).create_view(_EXPORT_VIEW, replace=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=out.parent) as directory:
+            staged = Path(directory) / f"staged.{format}"
+            # 兼容仅接受字符串字面量的旧版 DuckDB；使用固定视图与安全暂存文件名，避免用户查询/文件名拼入 COPY。
+            destination = str(staged).replace("'", "''")
+            rows_written = con.execute(
+                f"COPY (SELECT * FROM {_EXPORT_VIEW}) TO '{destination}' {_COPY_OPTS[format]}"
+            ).fetchone()[0]
+            size = staged.stat().st_size
+            if overwrite:
+                staged.replace(out)
+            else:
+                # 并发导出时，目标存在即失败，保留先写入的文件。
+                out.hardlink_to(staged)
     finally:
         con.close()
 
     return {
         "out_path": str(out),
         "format": format,
-        "bytes": out.stat().st_size,
+        "bytes": size,
         "rows_written": rows_written,
         "execution_ms": round((time.perf_counter() - t0) * 1000, 2),
     }
@@ -123,6 +134,8 @@ def main():
 
     result = run(args.query, args.path, args.out_path, args.extra_paths, args.format, args.overwrite)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result.get("error"):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
