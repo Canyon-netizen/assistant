@@ -416,9 +416,11 @@ def workflow_catalog():
     return {"skills": items, "missing_packages": MISSING_PACKAGES, "pending_examples": PENDING_EXAMPLES}
 
 
-def register_workflows(registry):
+def register_workflows(registry, *, name: str | None = None) -> int:
     count = 0
     for item in WORKFLOWS:
+        if name is not None and item.name != name:
+            continue
         if missing_dependencies(item):
             continue
         parameters = signature(item.run).parameters
