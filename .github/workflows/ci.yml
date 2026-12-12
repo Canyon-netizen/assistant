@@ -90,7 +90,7 @@ jobs:
           fi
 
       # Harness 的前端测试独立于 Python 版本，只在矩阵中运行一次。
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: matrix.python-version == '3.11'
         with:
           node-version: "24"
