@@ -279,7 +279,6 @@ export function apply(ctx: Context, config: Config): void {
     codexLastProbeAt: 0,
   }
 
-  const codexSessions = new CodexLiveSessionManager()
   let refreshing: Promise<void> | undefined
 
   const refreshCodex = async (): Promise<void> => {
@@ -312,11 +311,12 @@ export function apply(ctx: Context, config: Config): void {
   if (minimaxBin) activeProviders.push(MINIMAX_CLI_PROVIDER)
 
   if (activeProviders.length > 0) {
+    const codexSessions = new CodexLiveSessionManager()
     const adapter = new CliLlmAdapter(state, codexSessions, refreshCodex, config.timeoutMs)
     const reg = ctx.llm.registerAdapter(activeProviders, adapter)
     ctx.effect(() => () => {
       reg()
-      codexSessions.disposeAll()
+      return codexSessions.disposeAll()
     }, 'llm-cli: adapter registration')
   }
 

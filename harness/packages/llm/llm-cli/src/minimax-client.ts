@@ -174,7 +174,7 @@ export async function* streamMinimaxAcpTurn(
       },
     }
   } finally {
-    acp.close()
+    await acp.close()
     try { rmSync(promptDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 }
