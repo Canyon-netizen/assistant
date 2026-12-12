@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -23,10 +24,12 @@ from core.paths import data_root
 OWNER = uuid.uuid4().hex
 TERMINAL = {"ok", "partial", "failed", "interrupted"}
 WORKFLOW_RESTART_INTERRUPTED = "上次应用退出时运行未结束；本次没有自动重跑，已保存的步骤产物仍可查看"
+logger = logging.getLogger(__name__)
 
 
 def history_unavailable_reason(exc: Exception) -> str:
     """Return an actionable message without exposing storage diagnostics."""
+    logger.warning("工作流运行记录不可用（%s）", type(exc).__name__)
     sqlite_code = getattr(exc, "sqlite_errorcode", None)
     sqlite_readonly = isinstance(exc, sqlite3.OperationalError) and (
         (isinstance(sqlite_code, int) and (sqlite_code & 0xFF) == sqlite3.SQLITE_READONLY)
@@ -343,7 +346,8 @@ class RunRecord:
                     raise OSError("运行记录已改变，不能覆盖")
             self.payload, self.warning = data, ""
         except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
-            self.warning = history_unavailable_reason(exc)
+            if not self.warning:
+                self.warning = history_unavailable_reason(exc)
 
     def begin(self):
         self.payload["status"] = "running"
