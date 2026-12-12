@@ -110,6 +110,7 @@ import shutil
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -123,7 +124,7 @@ from db.fts_shape import (fts_delete_chunk, fts_index_count,  # noqa: E402
 
 
 def open_rw(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=rw", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -384,7 +385,7 @@ def verify(conn, 期望新增=None):
 def main():
     ap = argparse.ArgumentParser(
         description="把已落地的论文全文灌进索引（默认 dry-run）")
-    ap.add_argument("--db", default=None, help="论文库路径（默认真实库）")
+    ap.add_argument("--db", default=None, help="论文库路径（默认取 PAPERS_DB 或应用数据目录）")
     ap.add_argument("--apply", action="store_true",
                     help="真的写入。**不加这个就是 dry-run**")
     ap.add_argument("--backup", default=None, help="写入前的整库备份路径")
@@ -396,54 +397,60 @@ def main():
                          "这个是**白名单**，不会连带前面的篇目一起重切")
     args = ap.parse_args()
 
-    from core.paths import resource_root
-    db_path = Path(args.db) if args.db else resource_root() / "memory_store" / "papers.db"
+    from core.pull_state import current_db_path
+    db_path = Path(args.db or current_db_path()).expanduser().resolve()
     if not db_path.is_file():
         print("找不到论文库: %s" % db_path, file=sys.stderr)
         return 2
 
-    conn = open_rw(db_path)
     try:
-        plan, 跳过 = survey(conn, args.limit, only=args.paper_id)
-        if not plan:
-            print("没有可追加的论文（可能都已按全文索引过，或库里没有落地全文）")
-            for k, v in 跳过.items():
-                if v:
-                    print("  %s: %d" % (k, v))
-            return 0
-        向量数 = _会连带删除的向量数(conn, plan)
-        print_report(plan, 跳过, 向量数, dry_run=not args.apply)
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            plan, 跳过 = survey(conn, args.limit, only=args.paper_id)
+            向量数 = _会连带删除的向量数(conn, plan) if plan else 0
+    except sqlite3.DatabaseError as exc:
+        print("无法读取论文库 %s：%s" % (db_path, exc), file=sys.stderr)
+        return 2
 
-        if not args.apply:
-            print("\n  这是 dry-run。加 --apply 才会真的写入。")
-            print("  写入必须同时给 --backup <路径>：")
-            print("    python3 scripts/papers/rechunk_fulltext.py --apply --backup <备份.db>")
-            print("\n  ℹ 摘要卡会**原样保留**（它是中文的，删掉中文检索就全灭了），"
-                  "全文块接在它后面。")
-            print("    建议先小批量：--apply --backup <备份.db> --limit 5")
-            return 0
+    if not plan:
+        print("没有可追加的论文（可能都已按全文索引过，或库里没有落地全文）")
+        for k, v in 跳过.items():
+            if v:
+                print("  %s: %d" % (k, v))
+        return 0
+    print_report(plan, 跳过, 向量数, dry_run=not args.apply)
 
-        if not args.backup:
-            print("\n  ✗ 拒绝执行：--apply 必须配 --backup <路径>。", file=sys.stderr)
-            print("    索引可以从磁盘全文重建，但不该在没退路的情况下改用户的库。",
-                  file=sys.stderr)
-            return 3
+    if not args.apply:
+        print("\n  这是 dry-run。加 --apply 才会真的写入。")
+        print("  写入必须同时给 --backup <路径>：")
+        print("    python3 scripts/papers/rechunk_fulltext.py --apply --backup <备份.db>")
+        print("\n  ℹ 摘要卡会**原样保留**（它是中文的，删掉中文检索就全灭了），"
+              "全文块接在它后面。")
+        print("    建议先小批量：--apply --backup <备份.db> --limit 5")
+        return 0
 
-        bak = Path(args.backup).expanduser()
-        if bak.exists():
-            print("✗ 备份路径已存在，拒绝覆盖: %s" % bak, file=sys.stderr)
-            return 3
-        bak.parent.mkdir(parents=True, exist_ok=True)
-        t0 = time.time()
-        # ⚠⚠ 2026-10-23（D62）：原来这里是 `conn.close()` + `shutil.copy2`
-        #   ⇒ 「先关连接」只有在**没人还开着这个库**时才能保住 WAL 内容
-        #   ⇒ ⇒ 后端跑着的时候，那份「备份」**不含**未 checkpoint 的提交
-        #   ⇒ ⇒ 换成 `db.backup.safe_backup`：**在线备份 API** 取一致快照
-        #   （**不必**关连接、也不怕别人开着）⇒ 备份不可用 ⇒ **不许**改库
-        from db.backup import safe_backup
-        if safe_backup(db_path, bak) is None:
-            return 3
-        conn = open_rw(db_path)
+    if not args.backup:
+        print("\n  ✗ 拒绝执行：--apply 必须配 --backup <路径>。", file=sys.stderr)
+        print("    索引可以从磁盘全文重建，但不该在没退路的情况下改用户的库。",
+              file=sys.stderr)
+        return 3
+
+    bak = Path(args.backup).expanduser()
+    if bak.exists():
+        print("✗ 备份路径已存在，拒绝覆盖: %s" % bak, file=sys.stderr)
+        return 3
+    bak.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    # ⚠⚠ 2026-10-23（D62）：原来这里是 `conn.close()` + `shutil.copy2`
+    #   ⇒ 「先关连接」只有在**没人还开着这个库**时才能保住 WAL 内容
+    #   ⇒ ⇒ 后端跑着的时候，那份「备份」**不含**未 checkpoint 的提交
+    #   ⇒ ⇒ 换成 `db.backup.safe_backup`：**在线备份 API** 取一致快照
+    #   （**不必**关连接、也不怕别人开着）⇒ 备份不可用 ⇒ **不许**改库
+    from db.backup import safe_backup
+    if safe_backup(db_path, bak) is None:
+        return 3
+
+    with closing(open_rw(db_path)) as conn:
         print("\n  已备份到 %s" % bak)
 
         旧块 = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
@@ -470,8 +477,6 @@ def main():
             return 1
         print("\n  备份留在 %s —— 确认检索没问题之后再删。" % bak)
         return 0
-    finally:
-        conn.close()
 
 
 if __name__ == "__main__":

@@ -92,22 +92,37 @@ def test_V3_维度必须被报出来(tiny_db):
 
 # ─────────── 边界 ───────────
 
-def test_V4_没给端点必须拒绝(tiny_db):
-    """⚠ 降级态的召回**不是**语料的真实表现，报出来会误导人。"""
-    r = subprocess.run([sys.executable, "-B", str(SCRIPT), "--db", tiny_db],
+def test_V4_没给端点必须拒绝(tiny_db, tmp_path):
+    """⚠ 降级态的召回**不是**语料的真实表现，报出来会误导人；缺少端点时先选定库并拒绝。"""
+    r = subprocess.run([sys.executable, "-B", str(SCRIPT)],
                        capture_output=True, text=True, cwd=str(ROOT),
-                       env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+                            "PAPERS_DB": str(tiny_db)})
     assert r.returncode == 2, r.stdout + r.stderr
     assert "端点" in (r.stdout + r.stderr), r.stdout + r.stderr
 
 
-def test_V5_库不存在必须报错(tmp_path):
-    r = subprocess.run([sys.executable, "-B", str(SCRIPT),
-                        "--db", str(tmp_path / "missing.db"),
-                        "--url", "http://127.0.0.1:1"],
-                       capture_output=True, text=True, cwd=str(ROOT))
+def test_V5_库不存在必须报错(tiny_db, tmp_path):
+    missing = tmp_path / "missing.db"
+    r = subprocess.run([sys.executable, "-B", str(SCRIPT), "--db", str(missing)],
+                       capture_output=True, text=True, cwd=str(ROOT),
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+                            "PAPERS_DB": str(tiny_db)})
     assert r.returncode == 3, r.stdout + r.stderr
     assert "找不到库" in r.stderr, r.stderr
+    assert str(missing.resolve()) in r.stderr, r.stderr
+
+
+def test_V5b_库无法读取时返回清楚的错误(tmp_path):
+    invalid = tmp_path / "invalid # corpus.db"
+    invalid.write_text("not a SQLite database", encoding="utf-8")
+    r = subprocess.run([sys.executable, "-B", str(SCRIPT),
+                        "--db", str(invalid), "--url", "http://127.0.0.1:9"],
+                       capture_output=True, text=True, cwd=str(ROOT),
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "无法读取论文库" in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
 
 
 def test_V6_文档写明块与论文不是一回事():

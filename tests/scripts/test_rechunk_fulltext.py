@@ -76,13 +76,42 @@ def _跑(argv, monkeypatch):
 class Test默认什么都不做:
     def test_dryrun不写库(self, tmp_path, monkeypatch, capsys):
         库 = _造库(tmp_path)
+        monkeypatch.setenv("PAPERS_DB", str(库))
         前 = 库.read_bytes()
-        assert _跑(["--db", str(库)], monkeypatch) == 0
+        assert _跑([], monkeypatch) == 0
         out = capsys.readouterr().out
         assert "DRY RUN" in out
         assert any("会追加的论文" in line and "3 篇" in line for line in out.splitlines())
         assert 库.read_bytes() == 前, "dry-run 竟然写了库"
         assert _块数(库) == 3
+
+    def test_apply优先使用显式库路径(self, tmp_path, monkeypatch):
+        selected_dir = tmp_path / "selected"
+        selected_dir.mkdir()
+        selected = _造库(selected_dir, 篇数=1)
+        configured_dir = tmp_path / "configured"
+        configured_dir.mkdir()
+        configured = _造库(configured_dir, 篇数=2)
+        monkeypatch.setenv("PAPERS_DB", str(configured))
+        configured_before = configured.read_bytes()
+
+        backup = tmp_path / "backup.db"
+        assert _跑(["--db", str(selected), "--apply", "--backup", str(backup)], monkeypatch) == 0
+
+        assert _块数(selected) > 1
+        assert _块数(backup) == 1
+        assert configured.read_bytes() == configured_before
+
+    def test_无效库给出清楚的错误(self, tmp_path, monkeypatch, capsys):
+        invalid = tmp_path / "invalid # corpus.db"
+        invalid.write_text("not a SQLite database", encoding="utf-8")
+        monkeypatch.setenv("PAPERS_DB", str(invalid))
+        before = invalid.read_bytes()
+
+        assert _跑([], monkeypatch) == 2
+
+        assert "无法读取论文库" in capsys.readouterr().err
+        assert invalid.read_bytes() == before
 
     def test_apply必须配backup(self, tmp_path, monkeypatch):
         库 = _造库(tmp_path)
