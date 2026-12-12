@@ -140,6 +140,7 @@ class Service:
         scope.papers 给出每篇论文的状态。opening_excerpt 是论文开篇，不是问题命中；
         missing 是库里没有该 ID，no_excerpt 是存在但没有命中或可用开篇。
         有候选被剔除时，filtered_chunks 给出参考文献段与纯引文块的数量。
+        本页有采用英文扩展的正文命中时，zh_bridge 给出参与扩展的中文术语。
         search_status 存在时，请向用户说明其中的限制。索引缺失或查询不可用时无法确认没有匹配论文。
         """
         return self._call("papers_search", query=query, k=k, cursor=cursor, detail=detail, paper_ids=paper_ids)

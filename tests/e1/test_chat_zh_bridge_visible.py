@@ -1,46 +1,10 @@
-"""聊天这条路的中→英桥接必须**说给用户听**（2026-10-06）。
+"""验证本地聊天检索的中英语扩展载荷与投递条件。
 
-## 这条链路断在哪
-
-论文库几乎全是英文，用户用中文提问时，检索器会把中文术语换成英文
-一起检索（`indexer/search.py::_scan_bridge`）。那是「悄悄替用户做了一件事」，
-项目规则第 2 条就是「改写必须可追溯」。
-
-`/api/search` 那条路 2026-10-02 就补上了：`server.py:759` 算
-`zh_bridge`，`papers.js` 渲染成「已按英文检索」角标。
-
-**聊天这条路没跟上。** 实测改之前的
-`retrieve_sources_detailed("数据泄漏怎么检测", 4)`：
-
-    status 的键 = state · count · query · candidate_chunks ·
-                 candidate_papers · unique_papers · merged_chunks ·
-                 dropped_refs
-
-**八个键，没有任何桥接字段**，而 `_bridge_note(query)` 实测返回
-`'数据泄漏'`。
-
-⇒ 用户打中文、拿到一批英文论文、界面上零解释。
-
-## 为什么是三处一起改
-
-这已经是本项目第 6 次栽在同一个坑上：**载荷算对了却没投递**。
-前 5 次分别是 diffuse / scoped_fallback / scoped_section_fallback /
-scoped_named_section / scope_papers，每一次都是「生产方算好了、
-闸门没挂」，症状完全一样。
-
-三处：
-
-1. **payload** —— `chat.py` 的 `status["zh_bridge"]`
-2. **投递闸门** —— `needs_local_search_notice` 要放行它
-3. **前端渲染** —— `chat.js` 的 `renderLocalSearchStatus`
-
-⚠ 只改任何一处，这三个文件里都会各留一段**永远执行不到的死代码**，
-而状态里明明有个字段用户永远看不到。所以下面三条判据分别盯一处 ——
-少改任何一处，对应那条会红。
+现用论文工作台与聊天工具卡由 Nexus 的 paper-search / paper-scope
+浏览器用例和对应客户端组件用例验证。
 """
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -49,10 +13,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-CHAT_PY = ROOT / "app/backend/chat.py"
-CHAT_JS = ROOT / "app/frontend/js/chat.js"
-
 
 # ── 1. payload：status 必须真的带上这个字段 ──────────────────────
 
@@ -167,73 +127,3 @@ def test_桥接不影响state_不能说成检索失败():
         f"生产代码把 state 算成了 {st['state']!r} —— "
         f"原查询仍然保留、中文支路也照发，英文只是**多**发了一条。"
         f"说成失败/跳过是在指控一件没发生的事。")
-
-
-# ── 3. 前端渲染：payload 与闸门都对了，前端还得真的画出来 ────────
-#
-# ⚠ 第三处最容易漏：前两处都补齐了、载荷也真的发出去了，
-#   而前端没有这一支 ⇒ 后端算的、网关发的，全部无人消费。
-#   这就是本项目那句「验了载荷 ≠ 验了投递」在**消费端**的形状。
-
-def _js() -> str:
-    return CHAT_JS.read_text(encoding="utf-8")
-
-
-def test_前端渲染函数里有桥接这一支():
-    src = _js()
-    assert "payload.zh_bridge" in src, (
-        "renderLocalSearchStatus 里没有读 payload.zh_bridge —— "
-        "后端算好了、闸门也放行了，前端却没有这一支，"
-        "整条链路仍然什么都看不到")
-
-
-def test_桥接角标挂在ok分支里_不是早退之后():
-    """位置必须对：`state === 'ok'` 的早退**之前**。
-
-    真实结构是 `if (st === 'ok') { ...; return; }`，而桥接的 state 正是 ok。
-    挂在早退之后 ⇒ 永远执行不到，而代码里看不出这一点。
-    """
-    src = _js()
-    i_ok = src.find("if (st === 'ok') {")
-    i_bridge = src.find("payload.zh_bridge")
-    assert i_ok != -1 and i_bridge != -1, "找不到 ok 分支或桥接支路"
-    # ok 分支的 return 必须在桥接之后
-    tail = src[i_bridge:]
-    i_ret = tail.find("\n      return;")
-    assert i_ret != -1, "桥接支路后面没有 return，ok 分支结构可能变了"
-    # 桥接支路与 return 之间**只该隔着一个 box 的构造**，没有别的分支。
-    #
-    # ⚠ 第一版这里写的是 `i_ret < 400`，实测 423 ⇒ 当场红了。
-    #   查下来是**阈值拍错了，不是位置错了** —— 那 423 里绝大部分是
-    #   模板字符串本身（`已按英文检索：${escapeHtml(...)}` 那两行）。
-    #   位置对不对该由「中间夹了什么」判断，不是夹了多少字符。
-    #   ⇒ 阈值按判据**实际要守的性质**重写：夹一整个 `if (...) {` 就是错的。
-    between = tail[:i_ret]
-    assert "if (" not in between, (
-        f"桥接支路与 ok 分支的 return 之间还夹着别的条件分支：\n{between[:200]}")
-    assert between.strip().endswith("}"), (
-        f"桥接支路结构异常，末尾不是闭合花括号：\n{between[-120:]}")
-
-
-def test_桥接不用告警色_不能渲染成故障():
-    src = _js()
-    i = src.find("payload.zh_bridge")
-    seg = src[max(0, i - 900):i + 700]
-    assert "local-status-broken" not in seg.split("payload.zh_bridge")[-1], (
-        "桥接角标带了 local-status-broken —— 那是「库坏了」的告警色。"
-        "桥接不是故障：原查询保留、中文支路照发，英文只是多发了一条。"
-        "渲染成红色会让用户以为检索失败了。")
-
-
-def test_两个前端都消费同一个字段名():
-    """`/api/search` 与聊天是两条路，但**字段名必须一致**。
-
-    同一个概念在两处各叫一个名 ⇒ 迟早只改一处。
-    """
-    papers = (ROOT / "app/frontend/js/papers.js").read_text(encoding="utf-8")
-    server = (ROOT / "app/backend/server.py").read_text(encoding="utf-8")
-    chat_py = CHAT_PY.read_text(encoding="utf-8")
-    assert "zh_bridge" in papers, "papers.js 不消费 zh_bridge"
-    assert "zh_bridge" in server, "server.py 不产出 zh_bridge"
-    assert "zh_bridge" in chat_py, "chat.py 不产出 zh_bridge"
-    assert re.search(r'payload\.zh_bridge', _js()), "chat.js 不消费 zh_bridge"

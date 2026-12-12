@@ -23,7 +23,7 @@
 ## 判据形态
 
 后端用 `monkeypatch` 换掉 session store，断言**真的写进了落盘消息**；
-前端用源码断言（`stripComments()` 后匹配，见那个文件）。
+现用论文搜索工具卡由 toolview-slot.client.spec.tsx 验证单一结果不会被推断为指定范围。
 """
 from __future__ import annotations
 
@@ -153,25 +153,7 @@ def test_三处落盘点都带标记():
     assert hits >= 3, f"只找到 {hits} 处 `extra[\"scoped\"]`，三条路少标记了"
 
 
-# ── 2. 标记缺失时前端不许猜（前端判据在 .test.mjs 里）─────────────
-
-def test_前端不靠sources反推():
-    """「不知道」既不是「是」也不是「不是」—— 两种猜法都会错。"""
-    import re
-    js = (ROOT / "app" / "frontend" / "js" / "chat.js").read_text(encoding="utf-8")
-    # 判据必须落在**可执行代码**上：先剥注释（块注释 + 行注释），
-    # 否则改一下注释文案就会让这条判据翻红/变绿 —— 那是在测注释。
-    code = re.sub(r"/\*[\s\S]*?\*/", "", js)
-    code = re.sub(r"(^|[^:])//.*$", r"\1", code, flags=re.M)
-    i = code.find("function restoreScopeFromMessages(")
-    assert i > 0, "前端没有 restoreScopeFromMessages"
-    body = code[i:i + 1200]
-    assert "m.scoped !== true" in body, (
-        "前端没有信落盘标记 —— 会从「来源只有 1 篇」反推，"
-        "而全库检索去重后也常常只剩 1 篇（实测 AcoustoBots）")
-
-
-# ── 3. 真库画像：证明「全库只命中 1 篇」不是边角情况 ──────────────
+# ── 2. 真库画像：证明「全库只命中 1 篇」不是边角情况 ──────────────
 
 def test_真库存在只命中一篇的生僻专名(monkeypatch):
     """把「反推是错的」这条钉成可回归的事实。
