@@ -107,6 +107,7 @@ const NAMESPACES = [
 
 function api(overrides: {
   accountAvailable?: boolean
+  codexAvailable?: boolean
   providers?: () => Promise<RpcResponse<{ providers: typeof DIRECTORY }>>
   describeSettings?: () => Promise<RemoteAnswer<{ writable: boolean; hasDocument: boolean; namespaces: SettingsNamespaceView[] }>>
   describeCredentials?: (refs: readonly string[]) => Promise<RemoteAnswer<Record<string, unknown>>>
@@ -131,8 +132,10 @@ function api(overrides: {
       : remoteFail(response.result.error.message)
   }
   const face = {
-    models: { catalog: async () => remoteOk({ groups: overrides.accountAvailable
-      ? [{ id: 'deepseek-account', models: [{ id: 'deepseek-flash' }] }] : [] }) },
+    models: { catalog: async () => remoteOk({ groups: [
+      ...overrides.accountAvailable ? [{ id: 'deepseek-account', models: [{ id: 'deepseek-flash' }] }] : [],
+      ...overrides.codexAvailable ? [{ id: 'codex-cli', models: [{ id: 'codex-model' }] }] : [],
+    ] }) },
     llm: {
       listProviders: () => mapProviderBatch(rows => rows
         .filter(row => row.active)
@@ -609,4 +612,15 @@ it('removes the account row after sign-out and restores it after sign-in', async
   overrides.accountAvailable = true
   await store.load()
   expect(store.store.getSnapshot().rows[0]?.entry.provider).toBe('deepseek-account')
+})
+
+it.each([false, true])('uses the Codex catalog to determine whether onboarding can be skipped: %s', async (codexAvailable) => {
+  const { ctx, mirror } = api({ codexAvailable, providers: async () => ok({ providers: [{
+    provider: 'codex-cli', displayName: 'Codex CLI', settingsNs: '', settingsPath: [], active: true,
+  }] }) })
+  const store = new ModelsSettingsStore(ctx, settingsSchema, mirror)
+  await store.load()
+  const codex = store.store.getSnapshot().rows.find(row => row.entry.provider === 'codex-cli')!
+  expect(codex.entry.active).toBe(true)
+  expect(providerUsable(codex)).toBe(codexAvailable)
 })

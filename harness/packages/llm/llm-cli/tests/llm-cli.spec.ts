@@ -2,17 +2,18 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createServer, type AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import {
+import LlmRuntime, {
   createToolResultMessage,
   createUserMessage,
   type ReasoningEffortId,
   type StreamChunk,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
-  CodexLiveSessionManager,
+  apply, Config, inject, CodexLiveSessionManager,
   extractSystemAndTranscript,
   extractTrailingToolResults,
   readCodexAccountAndModels,
@@ -353,6 +354,46 @@ describe('codex app-server adapter', () => {
     }
   })
 
+  it('waits for Codex workspace routing beyond the previous eight-second deadline', { timeout: 35_000 }, async () => {
+    const fakeCodex = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const send = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + '\\n')
+      const lines = readline.createInterface({ input: process.stdin })
+      lines.on('line', (line) => {
+        const { id, method } = JSON.parse(line)
+        if (method === 'initialize') send(id, {})
+        if (method === 'account/read') {
+          setTimeout(() => send(id, { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }), 9000)
+        }
+        if (method === 'config/read') send(id, { config: { model: 'example-model' } })
+        if (method === 'model/list') send(id, { data: [{ id: 'example-model' }] })
+      })
+    `)
+
+    const probe = await readCodexAccountAndModels(fakeCodex)
+    expect(probe.authState).toBe('ready')
+    expect(probe.configuredModel).toBe('example-model')
+    expect(probe.models).toEqual(['example-model'])
+  })
+
+  it('skips model discovery when the account read fails', async () => {
+    const fakeCodex = makeFakeExecutable(`
+      import readline from 'node:readline'
+      const lines = readline.createInterface({ input: process.stdin })
+      for await (const line of lines) {
+        const { id, method } = JSON.parse(line)
+        if (id === undefined) continue
+        const response = method === 'account/read'
+          ? { error: { code: -32603, message: 'workspace routing discovery timed out' } }
+          : { result: { data: [{ id: 'unauthorized-model' }] } }
+        process.stdout.write(JSON.stringify({ id, ...response }) + '\\n')
+      }
+    `)
+
+    const probe = await readCodexAccountAndModels(fakeCodex)
+    expect(probe).toEqual({ authState: 'unverified', models: [], modelDetails: [] })
+  })
+
   it('syncs reasoning efforts/config, passes effort verbatim, and reverse-maps mcp__ tool calls', async () => {
     const fakeCodex = makeFakeExecutable(`
       import readline from 'node:readline'
@@ -426,6 +467,7 @@ describe('codex app-server adapter', () => {
     `)
 
     const probe = await readCodexAccountAndModels(fakeCodex, 5000)
+    expect(probe.authState).toBe('ready')
     expect(probe.accountType).toBe('chatgpt')
     expect(probe.planType).toBe('pro')
     expect(probe.configuredModel).toBe('gpt-6.2-sol')
@@ -636,4 +678,61 @@ describe('sanitizeCliSubprocessEnv', () => {
       else process.env.SSL_CERT_FILE = prevCert
     }
   })
+})
+
+
+it('keeps Codex unavailable until account/read authorizes the route, then refreshes after sign-in', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'nexus-codex-auth-test-'))
+  tempDirs.push(dir)
+  const accountFile = path.join(dir, 'account.json')
+  const reply = (account: object | null): void => {
+    writeFileSync(accountFile, JSON.stringify({ account, requiresOpenaiAuth: true }))
+  }
+  reply(null)
+  const fakeCodex = makeFakeExecutable(`
+    import { readFileSync } from 'node:fs'
+    import readline from 'node:readline'
+    const rl = readline.createInterface({ input: process.stdin })
+    const providers = ${JSON.stringify(accountFile)}
+    for await (const line of rl) {
+      const msg = JSON.parse(line)
+      if (msg.id === undefined) continue
+      let result = {}
+      if (msg.method === 'account/read') result = JSON.parse(readFileSync(providers, 'utf8'))
+      if (msg.method === 'model/list') result = { data: [{ id: 'codex-model', isDefault: true }] }
+      process.stdout.write(JSON.stringify({ id: msg.id, result }) + '\\n')
+    }
+  `)
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const ctx = new Context()
+  onTestFinished(async () => {
+    clock.mockRestore()
+    await ctx.fiber.dispose()
+  })
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin({ apply, Config, inject }, {
+    codexBinary: fakeCodex, enableCodex: true, minimaxBinary: '', enableMinimax: false, timeoutMs: 5000,
+  })
+  const cli = ctx.nexusCliLlm!
+  await cli.refreshCodex()
+  expect(cli.getSnapshot()[0]).toMatchObject({ installed: true, ready: false, status: 'sign-in-required', modelsCount: 0 })
+  expect(ctx.llm.preferredModel('codex-cli')).toBeUndefined()
+  expect(await ctx.llm.listModels('codex-cli')).toEqual([])
+  const chunks: StreamChunk[] = []
+  for await (const chunk of ctx.llm.stream({ provider: 'codex-cli', model: 'codex-model', messages: [] })) chunks.push(chunk)
+  expect(chunks).toEqual([{
+    type: 'finish', reason: { kind: 'error', failure: { code: 'MISSING_CREDENTIAL', message: 'Sign in to Codex to use this model' } },
+  }])
+
+  reply({ type: 'apiKey' })
+  now += 16_000
+  expect(await ctx.llm.listModels('codex-cli')).toMatchObject([{ id: 'codex-model' }])
+  expect(ctx.llm.preferredModel('codex-cli')).toBe('codex-model')
+  expect(cli.getSnapshot()[0]).toMatchObject({ installed: true, ready: true, status: 'ready', accountSummary: 'apiKey' })
+
+  reply(null)
+  now += 5 * 60_000 + 1
+  expect(await ctx.llm.listModels('codex-cli')).toEqual([])
+  expect(cli.getSnapshot()[0]?.accountSummary).toBeUndefined()
 })

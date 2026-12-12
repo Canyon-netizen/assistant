@@ -70,6 +70,8 @@ export interface Config {
   provider: Volatile<string>
   /** Provider-owned model id. */
   model: Volatile<string>
+  /** A provider whose ready default takes precedence over the configured fallback. */
+  preferredProvider: Volatile<string | undefined>
   /** Adapter-owned reasoning effort; omission follows the provider default. */
   reasoningEffort: Volatile<string | undefined>
 }
@@ -6371,7 +6373,7 @@ export interface Config {
 ## `@nexus/dsh-llm-cli`
 
 - `inject`: `llm`
-- `source`: [`packages/llm/llm-cli/src/index.ts:108`](../packages/llm/llm-cli/src/index.ts)
+- `source`: [`packages/llm/llm-cli/src/index.ts:109`](../packages/llm/llm-cli/src/index.ts)
 
 ```ts config-catalog
 export interface Config {

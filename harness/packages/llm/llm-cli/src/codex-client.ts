@@ -243,7 +243,10 @@ export interface CodexModelMetadata {
   readonly isDefault?: boolean | undefined
 }
 
+export type CodexAuthState = 'ready' | 'sign-in-required' | 'unverified'
+
 export interface CodexProbeResult {
+  readonly authState: CodexAuthState
   readonly accountType?: string | undefined
   readonly planType?: string | undefined
   readonly models: readonly string[]
@@ -298,10 +301,15 @@ function parseModalities(raw: unknown): readonly ('text' | 'image')[] | undefine
  * Query local `codex app-server` for account plan type (never email/token),
  * available models + reasoning capabilities via `model/list`, and non-secret
  * active CLI defaults via `config/read`.
+ * @param binary - path to the local Codex executable.
+ * @param timeoutMs - total time budget for account and model discovery after spawn.
+ * @returns readiness, non-secret CLI defaults, and discovered models.
  */
 export async function readCodexAccountAndModels(
   binary: string,
-  timeoutMs = 8000,
+  // Codex gives workspace routing 15 seconds during account/read. Allow for
+  // that work, the initialize handshake, and the model discovery requests.
+  timeoutMs = 20_000,
 ): Promise<CodexProbeResult> {
   const cleanEnv = await sanitizeCliSubprocessEnv()
   const proc = new JsonRpcLineProcess(binary, ['app-server', '--listen', 'stdio://'], cleanEnv)
@@ -312,6 +320,19 @@ export async function readCodexAccountAndModels(
       capabilities: { experimentalApi: true },
     }, deadline)
     proc.send({ method: 'initialized' })
+
+    let authState: CodexAuthState = 'unverified'
+    let accountType: string | undefined
+    let planType: string | undefined
+    try {
+      const result = await proc.request('account/read', { refreshToken: false }, deadline)
+      const account = result.account as { type?: unknown; planType?: unknown } | null | undefined
+      if (typeof account?.type === 'string' && account.type.length > 0) accountType = account.type
+      if (typeof account?.planType === 'string') planType = account.planType
+      if (accountType !== undefined || result.requiresOpenaiAuth === false) authState = 'ready'
+      else if (account === null && result.requiresOpenaiAuth === true) authState = 'sign-in-required'
+    } catch { /* An unavailable account probe leaves readiness unverified. */ }
+    if (authState !== 'ready') return { authState, models: [], modelDetails: [] }
 
     let configuredModel: string | undefined
     let configuredReasoningEffort: string | undefined
@@ -368,15 +389,8 @@ export async function readCodexAccountAndModels(
       cursor = nextCursor
     }
 
-    let accountType: string | undefined
-    let planType: string | undefined
-    try {
-      const acctRes = await proc.request('account/read', { refreshToken: false }, Math.min(deadline, Date.now() + 2500))
-      const acct = acctRes.account as { type?: unknown; planType?: unknown } | undefined
-      if (acct && typeof acct.type === 'string') accountType = acct.type
-      if (acct && typeof acct.planType === 'string') planType = acct.planType
-    } catch { /* account/read optional */ }
     return {
+      authState,
       accountType,
       planType,
       models,

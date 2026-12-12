@@ -106,9 +106,13 @@ export function joinProviderDirectory(
       - (right.provider === 'deepseek-account' ? 0 : right.provider === 'deepseek-official' ? 1 : 2))
 }
 
+function usesCatalogAvailability(entry: ProviderDirectoryEntry): boolean {
+  return entry.provider === 'deepseek-account' || entry.provider === 'codex-cli'
+}
+
 /** One provider row the page renders. */
 export interface ProviderRow {
-  /** Account route has usable credentials for the configured inference origin. */
+  /** Whether the catalog offers a model for an account or other non-configurable route. */
   accountAvailable?: boolean
   /** The directory entry (route id, display name, settings address, live state). */
   entry: ProviderDirectoryEntry
@@ -301,11 +305,12 @@ export class ModelsSettingsStore {
         credential: undefined,
       }
     })
-    if (rows.some(row => row.entry.provider === 'deepseek-account')) {
+    const catalogRoutes = rows.filter(row => usesCatalogAvailability(row.entry))
+    if (catalogRoutes.length > 0) {
       const catalog = await this.ctx.remote.models.catalog()
-      for (const row of rows) {
-        if (row.entry.provider === 'deepseek-account') row.accountAvailable = catalog.ok
-          && catalog.value.groups.some(group => group.id === 'deepseek-account' && group.models.length > 0)
+      for (const row of catalogRoutes) {
+        row.accountAvailable = catalog.ok
+          && catalog.value.groups.some(group => group.id === row.entry.provider && group.models.length > 0)
       }
     }
     const refs = [...new Set(rows.filter(row => row.entry.provider !== 'deepseek-account').flatMap(row =>
@@ -377,7 +382,7 @@ export class ModelsSettingsStore {
  */
 export function providerUsable(row: ProviderRow): boolean {
   if (!row.entry.active) return false
-  if (row.entry.provider === 'deepseek-account') return row.accountAvailable === true
+  if (usesCatalogAvailability(row.entry)) return row.accountAvailable === true
   if (row.apiKeyEnv === undefined) return true
   return row.credential?.configured === true
 }

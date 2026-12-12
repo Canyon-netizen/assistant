@@ -86,6 +86,8 @@ const configure = (maxTokens: number): ConfigureCall =>
 
 ### 你可以做什么
 
+适配器可通过 `preferredModel(provider)` 报告已就绪的自动默认模型。该方法同步读取适配器已有的状态。若返回 `undefined`，调用方继续使用配置中的候选模型。
+
 - **提取内容文本**——从 `@deepseek-ai/dsh-llm/message` 导入的 `extractTextContent(content, options?)` 按顺序仅拼接 `text` 块，保留空白与空文本块，忽略所有其他块类型且不生成占位符。可选的 `options.separator` 默认为 `''`。`options.trim` 则会去除每个文本块的首尾空白，并忽略去除后为空的块，使其不产生分隔符。它接受只读内容，没有文本块时返回 `''`。
 - **流式发起一次模型调用**——`ctx.llm.stream(options)` 为任何已注册提供方与模型产出原始分片（token 级增量）；消费方用 `BlockAssembler` 组装。适配器在同一次请求内开始重连时，可调用 `onProviderReconnecting` 回调报告状态。
 - **注册提供方适配器**——一个适配器拥有一个或多个提供方路由，其注册会捕获该路由的重试策略；重复注册同一路由会以 `DUPLICATE_ADAPTER` 失败。
