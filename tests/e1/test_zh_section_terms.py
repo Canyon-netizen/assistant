@@ -148,18 +148,15 @@ def test_术语表没有为提高命中率而膨胀():
 
 # ── 5. 真实库规模（只做记录，不做判据）────────────────────────────
 
-def test_真库小节名确实是规整的():
+@pytest.mark.real_library
+def test_真库小节名确实是规整的(real_library_evidence):
     """⚠ 只读真库、只断言「有这些小节」，不写任何东西。
 
     这一条的作用是让「为什么不加『方法』」有据可查：
     小节名是有的（Method 775 篇），但提问桥不过去反而更糟。
     """
     import sqlite3
-    from pathlib import Path as P
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.is_file():
-        pytest.skip("真库不在，跳过")
-    conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    conn = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         names = {r[0] for r in conn.execute(
             "SELECT DISTINCT section FROM chunks "

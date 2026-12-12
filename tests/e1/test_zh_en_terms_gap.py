@@ -569,23 +569,10 @@ def test_英文提问不受影响():
 
 @pytest.mark.real_library
 @pytest.mark.parametrize("zh", ["事实一致性", "数据污染"])
-def test_真库_原本零召回的中文提问现在有结果(zh: str):
-    db = ROOT / "memory_store/papers.db"
-    if not db.exists():
-        pytest.skip("真库不在，跳过（不拿假库冒充真库）")
-    import os
-
+def test_真库_原本零召回的中文提问现在有结果(zh: str, real_library_runtime):
     from app.backend import chat
 
-    old = os.environ.get("ASSISTANT_DATA_DIR")
-    os.environ["ASSISTANT_DATA_DIR"] = str(ROOT / "memory_store")
-    try:
-        src, st = chat.retrieve_sources_detailed(zh, 4)
-    finally:
-        if old is None:
-            os.environ.pop("ASSISTANT_DATA_DIR", None)
-        else:
-            os.environ["ASSISTANT_DATA_DIR"] = old
+    src, st = chat.retrieve_sources_detailed(zh, 4)
     ids = [s["paper_id"] for s in src]
     assert st["state"] == "ok", f"{zh} 检索没成功：{st}"
     assert ids, (
@@ -594,23 +581,10 @@ def test_真库_原本零召回的中文提问现在有结果(zh: str):
 
 
 @pytest.mark.real_library
-def test_真库_英文提问仍然正常_确认没把对照组改坏():
+def test_真库_英文提问仍然正常_确认没把对照组改坏(real_library_runtime):
     """守英文那条路：加中文词表不该影响英文提问。"""
-    db = ROOT / "memory_store/papers.db"
-    if not db.exists():
-        pytest.skip("真库不在，跳过")
-    import os
-
     from app.backend import chat
 
-    old = os.environ.get("ASSISTANT_DATA_DIR")
-    os.environ["ASSISTANT_DATA_DIR"] = str(ROOT / "memory_store")
-    try:
-        src, st = chat.retrieve_sources_detailed("out-of-distribution generalization", 4)
-    finally:
-        if old is None:
-            os.environ.pop("ASSISTANT_DATA_DIR", None)
-        else:
-            os.environ["ASSISTANT_DATA_DIR"] = old
+    src, st = chat.retrieve_sources_detailed("out-of-distribution generalization", 4)
     assert st["state"] == "ok", st
     assert len(src) == 4, f"英文路径应当不受影响，实际 {len(src)} 条"

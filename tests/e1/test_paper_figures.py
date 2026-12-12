@@ -412,7 +412,8 @@ def test_wal里有未落盘数据时_immutable读不到(tmp_path):
 
 
 @pytest.mark.real_library
-def test_真库登记了图的论文目录都还在():
+@pytest.mark.real_library
+def test_真库登记了图的论文目录都还在(real_library_evidence):
     """每个登记了图字段的论文，它指向的目录必须**存在且非空**。
 
     ⚖ 这才是图这件事唯一真实的风险面：`meta_json` 在仓库里，
@@ -421,9 +422,7 @@ def test_真库登记了图的论文目录都还在():
     （`app/backend/library.py:2351`）⇒ 界面显示「这篇没有图」，
     ⚖ 而真相是「图被删了」。⚗ **没有任何一层会说这件事。**
     """
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.exists():
-        pytest.skip("真库不在")
+    db = real_library_evidence
     pending = _wal_pending_bytes(db)
     if pending:
         # ⛔ 不是 skip 了当没事发生 —— 必须点名「这一轮**没量到什么**」。
@@ -433,7 +432,7 @@ def test_真库登记了图的论文目录都还在():
             "真库 `-wal` 非空（%d B）：`immutable=1` 读不到未 checkpoint 的数据，"
             "本轮读到的是**过期快照** ⇒ 少查了多少个图目录**无从得知**。"
             "等 checkpoint 后重跑。" % pending)
-    conn = sqlite3.connect(f"file:{db}?immutable=1", uri=True)
+    conn = sqlite3.connect(db.as_uri() + "?immutable=1", uri=True)
     try:
         registered = []
         for pid, mj in conn.execute("SELECT id, meta_json FROM papers"):

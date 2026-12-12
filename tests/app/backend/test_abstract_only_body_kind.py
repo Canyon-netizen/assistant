@@ -142,30 +142,20 @@ def test_列表载荷里也有证据档(graded_db):
 
 
 # ── ② 真库不变量：产品的档位必须与判据自己的 SQL 口径一致 ────────────
-#
-# ⚠⚠ **产品读的那份库必须与判据自己 SQL 读的那份库是同一个文件**
-#   （2026-10-20 实测踩过）：
-#   根 `conftest.py` 把 `ASSISTANT_DATA_DIR` **和** `PAPERS_DB` 都指向沙箱
-#   ⇒ pytest 里 `library.db_path()` 拿到的是**沙箱库**，
-#   而判据的 SQL 若直接写死 `memory_store/papers.db` 读的是**真库**
-#   ⇒ 两边是**两个数据集** ⇒ 判据报的是「论文不存在」这种假红，
-#   看起来像产品有 bug，其实是**尺子量错了对象**。
-#   ⇒ 正确做法（与本仓 `tests/indexer/*` 既有范式同源）：
-#     用 `real_library_db` 装置拿真库路径，**并把产品的 `db_path` 也指过去**。
+# 产品和独立 SQL 读取同一个测试副本，真实语料可由 NEXUS_TEST_LIBRARY_DB 指定。
 
 
 @pytest.fixture
-def real_grading(real_library_db, monkeypatch):
-    """把产品与判据都指到**同一份真库**。"""
-    if not real_library_db.exists():
-        pytest.skip("需要真库")
-    monkeypatch.setattr(library, "db_path", lambda: real_library_db)
-    return real_library_db
+def real_grading(real_library_snapshot, monkeypatch):
+    """将产品和独立 SQL 绑定到同一份真实语料的临时副本。"""
+    monkeypatch.setattr(library, "db_path", lambda: real_library_snapshot)
+    return real_library_snapshot
 
 
+@pytest.mark.real_library
 def test_装置自证_跑的是真库(real_grading):
     """⚠ 装置不对 = 后面全白测：打到了沙箱/空库，上面那些断言会**空过**。"""
-    conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
+    conn = sqlite3.connect(real_grading.as_uri() + "?mode=ro", uri=True)
     try:
         n_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
@@ -175,12 +165,13 @@ def test_装置自证_跑的是真库(real_grading):
     assert n_papers > 10_000, "篇数不像真库（%d）⇒ 装置指错了库" % n_papers
 
 
+@pytest.mark.real_library
 def test_真库抽样里产品档位与判据口径一致(real_grading):
     """⚖ **不钉绝对数**（库会长大 ⇒ 钉死必假红）⇒ 钉**一致性**。
 
     ⚖ 尺子在本判据这边（自己数块数），产品那边只提供档位。
     """
-    conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
+    conn = sqlite3.connect(real_grading.as_uri() + "?mode=ro", uri=True)
     try:
         rows = conn.execute(
             "SELECT paper_id, COUNT(*) FROM chunks GROUP BY paper_id"
@@ -204,10 +195,11 @@ def test_真库抽样里产品档位与判据口径一致(real_grading):
                                           d.get("body_grade")))
 
 
+@pytest.mark.real_library
 def test_真库里只有摘要的论文确实只占少数(real_grading):
     """⚖ 抽样里的「只有摘要」比例要接近全库比例（15.8%）——
     比例突变说明分档口径或库的性质变了。"""
-    conn = sqlite3.connect("file:%s?mode=ro" % real_grading, uri=True)
+    conn = sqlite3.connect(real_grading.as_uri() + "?mode=ro", uri=True)
     try:
         total = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
         n_abs = conn.execute(

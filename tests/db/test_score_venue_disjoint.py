@@ -41,10 +41,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[2]
-DB = _ROOT / "memory_store" / "papers.db"
+import pytest
+
+pytestmark = pytest.mark.real_library
+
 
 OFFICIAL = ("pmlr_official", "acl_anthology_official", "cvf_open_access",
             "官方 proceedings", "官方索引")
@@ -55,15 +56,12 @@ def _is_official(ev):
     return any(k.lower() in e for k in OFFICIAL)
 
 
-def test_有score的论文里没有官方收录():
+def test_有score的论文里没有官方收录(real_library_evidence):
     """判别力：这是一个**事实断言**，且它直接决定打分能不能相加。
 
     变异目标：把 `_is_official` 改成恒 True ⇒ 这条要红。
     """
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         rows = [r[0] for r in c.execute(
             "SELECT meta_json FROM papers "
@@ -82,12 +80,9 @@ def test_有score的论文里没有官方收录():
         "「两批不相交」这个前提失效了，打分方案的权重设计要重做" % n_off)
 
 
-def test_官方收录那批基本没有score():
+def test_官方收录那批基本没有score(real_library_evidence):
     """反向核对。两个方向都要钉，否则只能证「A 无 B」不能证「B 无 A」。"""
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         rows = [r[0] for r in c.execute(
             "SELECT meta_json FROM papers "
@@ -115,5 +110,4 @@ def test_官方收录那批基本没有score():
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

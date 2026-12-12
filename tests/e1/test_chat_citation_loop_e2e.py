@@ -14,12 +14,10 @@
 这三条都不需要 LLM 参与就能测，而它们恰恰是最容易悄悄坏掉的。
 所以本文件**只把 LLM 换成假的**，检索 / 注入 / 落盘 / SSE 全走生产代码。
 
-## 真库只读
+## 论文库
 
-`memory_store/papers.db` 是 837 篇 / 51958 块的**真**库，
-本项目全程只读它（md5 见下方 `REAL_DB_MD5`，那里记着一次真实的写入事故与取证）。
-`connect()` 会写（WAL、触发器），所以这里**复制一份**到 tmp 目录再用，
-并把 `ASSISTANT_DATA_DIR` 指过去 —— 真库一个字节都不碰。
+默认用三篇可检索的英文测试论文执行完整闭环。可用独立的真实库快照
+复跑同一条链路，应用只打开由 SQLite 备份生成的副本。
 
 ## 假 LLM 只替一件事
 
@@ -32,10 +30,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -45,7 +42,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-REAL_DB = ROOT / "memory_store" / "papers.db"
 REAL_DB_MD5 = "a26e119355570fd97524b720ea72858b"
 """真库指纹（2026-10-06 补完会议源摘要 + 重建索引后重取的基线）。
 
@@ -213,63 +209,65 @@ class FakeLLM:
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
 
-    def chat_full(self, system: str = "", user: str = "", **kw) -> Dict[str, Any]:
+    def iter_chat_full(self, system: str, user: str, **kw):
         self.calls.append({"system": system, "user": user, "kw": kw})
-        return {
-            "text": "根据库内检索到的内容，[1] 提出了注意力机制，"
-                    "它完全基于自注意力而没有循环结构。",
-            "thinking": "",
-            "truncated": False,
-        }
-
-    def chat(self, system: str = "", user: str = "", **kw) -> str:
-        return self.chat_full(system=system, user=user, **kw)["text"]
+        yield {"text": "根据库内检索到的内容，[1] 提出了注意力机制。"}
+        yield {"done": True}
 
 
-@pytest.fixture(scope="module")
-def chat_env(tmp_path_factory):
-    """复制真库到临时目录，隔离数据根，返回 (TestClient, FakeLLM, 库路径)。
+def _seed_searchable_papers(path: Path) -> None:
+    from db import connect
+    from db.fts_shape import fts_insert_chunk
 
-    scope=module：复制 80MB 的库一次就够，不每个用例重拷。
+    papers = [
+        ("attention", "Attention in sequence models",
+         "The attention mechanism computes weights over a sequence with query and key vectors."),
+        ("graph", "Message passing in graphs",
+         "The graph neural network passes messages between neighboring nodes."),
+        ("retrieval", "Search grounded generation",
+         "The retrieval augmented generation model uses evidence from an external index."),
+    ]
+    with closing(connect(str(path))) as conn, conn:
+        for paper_id, title, text in papers:
+            conn.execute("INSERT INTO papers(id,title) VALUES (?,?)", (paper_id, title))
+            chunk = conn.execute(
+                "INSERT INTO chunks(paper_id,seq,text,section,tokens) VALUES (?,0,?,'Methods',?)",
+                (paper_id, text, len(text.split())),
+            )
+            fts_insert_chunk(conn, chunk.lastrowid, text, paper_id)
 
-    ⚠️ 环境变量必须**原样还原**，不能 `pop`。
-    根 conftest.py 把 `ASSISTANT_DATA_DIR` 指向 `.cache/pytest-sandbox`
-    来保护真库；本文件第一版在 finally 里 `os.environ.pop(...)`，
-    把**conftest 设的那个值也一起删了** ⇒ 之后同进程跑的用例里
-    `data_root()` 会回落到 `<项目根>/memory_store`，
-    也就是**直接写真库**。
-    实测症状：`tests/repo_hygiene/test_tests_dont_write_real_library.py`
-    的「环境变量已就位」「data_root已重定向」当场变红。
-    一个测试把全局安全网拆了，比它自己写错严重得多。
-    用 `pytest.MonkeyPatch.context()` 让 pytest 自己负责还原。
-    """
-    if not REAL_DB.exists():
-        pytest.skip(f"没有真库 {REAL_DB}，跳过")
 
-    work = tmp_path_factory.mktemp("chat_e2e")
-    data_dir = work / "data"
-    data_dir.mkdir()
-    db_copy = data_dir / "papers.db"
-    shutil.copy2(REAL_DB, db_copy)
+@pytest.fixture(scope="module", params=[
+    pytest.param("synthetic", id="synthetic"),
+    pytest.param("snapshot", id="local_library", marks=pytest.mark.real_library),
+])
+def chat_env(request, tmp_path_factory):
+    """Run the HTTP, retrieval and persistence paths against isolated state."""
+    from fastapi.testclient import TestClient
 
-    mp = pytest.MonkeyPatch()
-    mp.setenv("ASSISTANT_DATA_DIR", str(data_dir))
-    mp.setenv("PAPERS_DB", str(db_copy))
-    try:
-        from fastapi.testclient import TestClient
+    import app.backend.chat as chat_mod
+    from app.backend import session
+    from app.backend.server import create_app
 
-        import app.backend.chat as chat_mod
-        from app.backend.server import create_app
+    data_dir = tmp_path_factory.mktemp("chat_e2e")
+    if request.param == "snapshot":
+        request.getfixturevalue("session_real_db_fingerprint")
+        db_path = request.getfixturevalue("real_library_snapshot")
+    else:
+        db_path = data_dir / "papers.db"
+        _seed_searchable_papers(db_path)
 
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("ASSISTANT_DATA_DIR", str(data_dir))
+        mp.setenv("PAPERS_DB", str(db_path))
+        mp.setattr(chat_mod, "_papers_db_path", lambda: db_path)
+        mp.setenv("PAPER_EMBED_URL", "http://127.0.0.1:9")
+        mp.setattr(session, "_store", session.SessionStore(data_dir / "sessions"))
         fake = FakeLLM()
-        # 只换这一个工厂：检索 / 注入 / 落盘 / SSE 全走生产代码
-        mp.setattr(chat_mod, "build_llm_client", lambda *a, **k: (fake, "fake"))
+        mp.setattr(chat_mod, "build_llm_client", lambda: (fake, "fake"))
 
-        client = TestClient(create_app())
-        yield client, fake, db_copy
-    finally:
-        # 还原成进入本 fixture 之前的样子（可能是 conftest 设的沙箱值）
-        mp.undo()
+        with TestClient(create_app()) as client:
+            yield client, fake
 
 
 def _sse_events(text: str) -> List[Dict[str, Any]]:
@@ -288,7 +286,7 @@ def _sse_events(text: str) -> List[Dict[str, Any]]:
 def _stream(client, message: str, **body) -> List[Dict[str, Any]]:
     payload = {"message": message}
     payload.update(body)
-    r = client.post("/api/chat/stream", json=payload, timeout=120)
+    r = client.post("/api/chat/stream", json=payload)
     assert r.status_code == 200, f"HTTP {r.status_code}: {r.text[:300]}"
     return _sse_events(r.text)
 
@@ -300,7 +298,7 @@ def _of(events, kind):
 # ── 主链路 ──────────────────────────────────────────────────────
 
 def test_提问拿到带出处的回答(chat_env):
-    client, fake, _db = chat_env
+    client, fake = chat_env
     events = _stream(client, "注意力机制的核心是什么？")
 
     done = _of(events, "done")
@@ -326,36 +324,40 @@ def test_库里的内容真的进了提示词(chat_env):
     如果 context_text 没注入，模型答得照样流畅，但内容全是编的，
     而界面上**看不出任何区别**——这是最坏的一类失效。
     """
-    client, fake, _db = chat_env
-    _stream(client, "图神经网络的消息传递是怎么做的？")
+    client, fake = chat_env
+    events = _stream(client, "图神经网络的消息传递是怎么做的？")
+    sources = _of(events, "done")[0]["sources"]
+    assert sources, "检索没有返回可注入的论文"
 
     assert fake.calls, "假 LLM 一次都没被调用 ⇒ 这条链根本没走到模型"
     user = fake.calls[-1]["user"]
     assert "图神经网络" in user or "graph" in user.lower(), (
         f"用户问题没进提示词：{user[:200]!r}"
     )
-    # 库内容以「[1] 标题」这种带编号的块注入
-    assert "[1]" in user, f"提示词里没有注入的检索块：{user[:300]!r}"
+    _, start, raw_evidence = user.partition("<untrusted_evidence>")
+    evidence, end, _ = raw_evidence.partition("</untrusted_evidence>")
+    assert start and end, "检索正文没有进入证据区"
+    assert sources[0]["title"] in evidence, "证据区没有包含实际检索出的论文"
 
 
 def test_出处随助手消息落盘_重开会话不丢(chat_env):
     """出处只在本次响应里活着的话，重开这个会话引用卡片就全空了。"""
-    client, fake, _db = chat_env
+    client, fake = chat_env
     events = _stream(client, "检索增强生成是怎么工作的？")
     done = _of(events, "done")[0]
     session_id = _of(events, "start")[0]["session_id"]
     in_response = done.get("sources") or []
     assert in_response, "本次响应就没有 sources"
 
-    detail = client.get(f"/api/chat/sessions/{session_id}", timeout=30).json()
+    detail = client.get(f"/api/chat/sessions/{session_id}").json()
     msgs = detail.get("messages") or (detail.get("session") or {}).get("messages") or []
     assistant = [m for m in msgs if m.get("role") == "assistant"]
     assert assistant, "会话里没有助手消息"
     persisted = assistant[-1].get("sources") or []
     assert persisted, "助手消息落盘后 sources 没了 ⇒ 重开会话引用全丢"
-    assert len(persisted) == len(in_response), (
-        f"落盘的出处条数 {len(persisted)} ≠ 响应里的 {len(in_response)}"
-    )
+    assert [(s["n"], s["paper_id"]) for s in persisted] == [
+        (s["n"], s["paper_id"]) for s in in_response
+    ]
 
 
 # ── diffuse 警告：后端算出来了没有 ──────────────────────────────
@@ -367,7 +369,7 @@ def test_检索过泛时_local_search_status_带_diffuse(chat_env):
     前端那侧由 app/frontend/tests/search_diffuse_notice.test.mjs 守。
     两侧分开守，才知道是哪一侧坏了。
     """
-    client, fake, _db = chat_env
+    client, fake = chat_env
     # "the" 在英文论文库里几乎每篇都有 ⇒ 应判 diffuse
     events = _stream(client, "the")
     st = _of(events, "local_search_status")
@@ -398,7 +400,7 @@ def test_中文提问召回不塌陷(chat_env):
     所以真正该守的性质是 CLAUDE.md 记的那一条：**桥接之前中文比英文
     差 138~222 倍，桥接之后应当持平**。用比例守，排名波动不会误报。
     """
-    client, fake, _db = chat_env
+    client, fake = chat_env
 
     def n_sources(q: str) -> int:
         done = _of(_stream(client, q), "done")[0]
@@ -423,7 +425,7 @@ def test_中文提问召回不塌陷(chat_env):
 
 def test_库里没有的词要说没命中_不能编(chat_env):
     """零命中必须是「没找到」，不能悄悄给一段流畅但无出处的内容。"""
-    client, fake, _db = chat_env
+    client, fake = chat_env
     events = _stream(client, "zzzqqqxyzzy完全不存在的词wwwvvv")
     st = _of(events, "local_search_status")
     assert st, "没有 local_search_status 事件"
@@ -436,7 +438,7 @@ def test_库里没有的词要说没命中_不能编(chat_env):
 
 # ── 真库没被动过 ────────────────────────────────────────────────
 
-def _describe_real_db() -> str:
+def _describe_real_db(db: Path) -> str:
     """把真库现状（表集合 + 每张表行数）拼成一段可读文本。
 
     ⚠ 这里用的是 `mode=ro` 的 URI 连接，**不是** `db.connect()`。
@@ -444,7 +446,7 @@ def _describe_real_db() -> str:
     一条「用来检查真库」的代码自己把真库改了，那就太难看了。
     """
     try:
-        conn = sqlite3.connect("file:%s?mode=ro" % REAL_DB, uri=True, timeout=5.0)
+        conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
     except Exception as e:  # noqa: BLE001
         return "（真库连不上，无法描述现状：%s: %s）" % (type(e).__name__, e)
     try:
@@ -505,11 +507,11 @@ def _fingerprint(db: Path):
 
 
 @pytest.fixture(scope="session")
-def session_real_db_fingerprint():
-    """session 开始取真库指纹，session 结束比对 —— **不依赖任何常量**。"""
-    before = _fingerprint(REAL_DB)
-    yield (before, None)
-    after = _fingerprint(REAL_DB)
+def session_real_db_fingerprint(real_library_evidence: Path):
+    """在首次使用选定快照前记录主库和 WAL 指纹，会话结束时比对。"""
+    before = _fingerprint(real_library_evidence)
+    yield real_library_evidence
+    after = _fingerprint(real_library_evidence)
     # fixture 的 teardown 里做断言是有效的（pytest 记为 error/failure）
     assert after == before, (
         f"本次 pytest 会话内真库被改了：\n"
@@ -518,12 +520,13 @@ def session_real_db_fingerprint():
         f"  -wal      {before[1]} -> {after[1]}"
         f"{'  ← 未变' if before[1] == after[1] else '  ← 变了（提交还留在侧车里，主库尚未 checkpoint）'}\n"
         f"这说明**某个用例写库了**，不是「基线过期」。\n"
-        f"取证：先看 {REAL_DB} 的 mtime，再比对表集合与行数：\n"
-        f"{_describe_real_db()}\n"
+        f"取证：先看 {real_library_evidence} 的 mtime，再比对表集合与行数：\n"
+        f"{_describe_real_db(real_library_evidence)}\n"
         f"常见来源：某个 fixture 用了默认 db_path 而不是临时库。"
     )
 
 
+@pytest.mark.real_library
 def test_本会话内真库没被任何用例改动(session_real_db_fingerprint):
     """**这条才是「测试不改真库」的守门人**，且不依赖任何常量。
 
@@ -583,7 +586,8 @@ def test_指纹能看见_wal里尚未落盘的写入(tmp_path):
         "前置条件失效：连接关闭后主库仍未变 ⇒ 本台架的机制假设不成立")
 
 
-def test_真库指纹与基线一致(chat_env):
+@pytest.mark.real_library
+def test_真库指纹与基线一致(session_real_db_fingerprint):
     """真库 == **已记录的某个版本**（常量在上方，附变更历史与备份位置）。
 
     这条不是「测试没写库」的证明（那是上面那条），
@@ -598,13 +602,14 @@ def test_真库指纹与基线一致(chat_env):
     2026-10-03 那次判红就是因为这里只报一句「真库被改了」，
     从判红到定位到 `db.connect()` 白花了三轮取证。
     """
-    got = hashlib.md5(REAL_DB.read_bytes()).hexdigest()
+    source = session_real_db_fingerprint
+    got = hashlib.md5(source.read_bytes()).hexdigest()
     assert got == REAL_DB_MD5, (
         f"真库与基线不一致！基线 {REAL_DB_MD5}，实际 {got}。\n"
         f"先分清是**哪一类**：\n"
         f"  · 合法维护（重建索引等）→ 更新常量，并在上方 docstring 写清\n"
         f"    日期、原因、备份路径（本项目要求备份可原样还原）\n"
         f"  · 测试写库 → 那是 bug，见 test_本会话内真库没被任何用例改动\n"
-        f"出处是 memory_store/papers.db。\n"
-        f"{_describe_real_db()}"
+        f"快照路径：{source}\n"
+        f"{_describe_real_db(source)}"
     )

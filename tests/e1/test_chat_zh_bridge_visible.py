@@ -24,24 +24,11 @@ if str(ROOT) not in sys.path:
     ("注意力机制", "注意力机制"),        # 既有词
     ("graph neural network", None),    # 英文查询：不该有桥接
 ])
-def test_真库_中文提问的status带上桥接说明(query, expect):
+def test_真库_中文提问的status带上桥接说明(query, expect, real_library_runtime):
     """走**产品路径**，且真库只读。"""
-    db = ROOT / "memory_store/papers.db"
-    if not db.exists():
-        pytest.skip("真库不在，跳过（不拿假库冒充真库）")
-    import os
-
     from app.backend import chat
 
-    old = os.environ.get("ASSISTANT_DATA_DIR")
-    os.environ["ASSISTANT_DATA_DIR"] = str(ROOT / "memory_store")
-    try:
-        _src, st = chat.retrieve_sources_detailed(query, 4)
-    finally:
-        if old is None:
-            os.environ.pop("ASSISTANT_DATA_DIR", None)
-        else:
-            os.environ["ASSISTANT_DATA_DIR"] = old
+    _src, st = chat.retrieve_sources_detailed(query, 4)
 
     if expect is None:
         assert not st.get("zh_bridge"), (
@@ -92,7 +79,8 @@ def test_没有桥接时不投递_不能凭空说改写过():
         "『不知道』不能渲染成『故障』（同族，本函数第一版就错在这）")
 
 
-def test_桥接不影响state_不能说成检索失败():
+@pytest.mark.real_library
+def test_桥接不影响state_不能说成检索失败(real_library_runtime):
     """桥接不是降级也不是故障 —— `state` 必须仍是 ok。
 
     ⚠⚠ 第一版这条判据是**假的**，变异台 M7 抓出来了：
@@ -105,22 +93,9 @@ def test_桥接不影响state_不能说成检索失败():
     ⇒ 改成走**真库 + 产品路径**，读**真生产代码算出来的** status。
     这也是本文件的通则：判据不许靠自造的输入验证生产代码。
     """
-    db = ROOT / "memory_store/papers.db"
-    if not db.exists():
-        pytest.skip("真库不在，跳过（不拿假库冒充真库）")
-    import os
-
     from app.backend import chat
 
-    old = os.environ.get("ASSISTANT_DATA_DIR")
-    os.environ["ASSISTANT_DATA_DIR"] = str(ROOT / "memory_store")
-    try:
-        _src, st = chat.retrieve_sources_detailed("数据泄漏怎么检测", 4)
-    finally:
-        if old is None:
-            os.environ.pop("ASSISTANT_DATA_DIR", None)
-        else:
-            os.environ["ASSISTANT_DATA_DIR"] = old
+    _src, st = chat.retrieve_sources_detailed("数据泄漏怎么检测", 4)
 
     assert st.get("zh_bridge"), "没有桥接说明，下面这条无从谈起"
     assert st["state"] == chat.RETR_OK, (

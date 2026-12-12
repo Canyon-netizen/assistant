@@ -388,12 +388,10 @@ def test_不连续出现时不许硬凑(synth):
 
 # ── 3. 真库守卫（只验恒等式与「不引入噪音」）─────────────────
 
-def test_真库上垃圾词仍然零命中(monkeypatch):
+@pytest.mark.real_library
+def test_真库上垃圾词仍然零命中(real_library_evidence):
     """真库 837 篇 / 51958 块。「完全不存在的词」必须仍然 0 篇。"""
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.exists():
-        pytest.skip("真库不存在")
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         for q in ("完全不存在的词", "zzzqqqxyzzy完全不存在的词wwwvvv"):
             expr = S._fts_query_relaxed(q)
@@ -463,7 +461,8 @@ def test_拉丁词只放宽成前缀_不得重新切分():
         )
 
 
-def test_生产表达式的命中不得超过整词前缀():
+@pytest.mark.real_library
+def test_生产表达式的命中不得超过整词前缀(real_library_evidence):
     """〔代码〕**调生产函数**量召回：放宽面不得超过「整词 + 前缀」这条天花板。
 
     ⚖ 为什么不用原版那个「等于词干」：词干恒为超集，等式不可满足（见上）。
@@ -473,10 +472,7 @@ def test_生产表达式的命中不得超过整词前缀():
     ⚠⚠ 第一版把表达式**自己手拼**，压根没调生产函数 ⇒ 对代码改坏零反应，
     只是一条数据测量。已按 `41669aff` 的规矩改回调生产函数。
     """
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.exists():
-        pytest.skip("真库不存在")
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
 
     def _n(q):
         return conn.execute(
@@ -496,7 +492,8 @@ def test_生产表达式的命中不得超过整词前缀():
         conn.close()
 
 
-def test_语料侧_前缀放大与截断残渣都有限():
+@pytest.mark.real_library
+def test_语料侧_前缀放大与截断残渣都有限(real_library_evidence):
     """〔语料〕前缀相对精确的增幅、词干相对前缀的残渣占比，各有上限。
 
     ⚠⚠ **这一条量的是语料，不是代码** —— 代码改坏不会让它红，
@@ -514,10 +511,7 @@ def test_语料侧_前缀放大与截断残渣都有限():
     ⚠ 这些块是**表格抽取残渣**（单元格里 `... Reinforcemen... distribution...`），
     与 slot 剖面里「真残骸约 1.29%」是同一族问题。
     """
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.exists():
-        pytest.skip("真库不存在")
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
 
     def _n(q):
         return conn.execute(

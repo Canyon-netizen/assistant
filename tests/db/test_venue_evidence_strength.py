@@ -40,10 +40,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[2]
-DB = _ROOT / "memory_store" / "papers.db"
+import pytest
+
 
 # 官方索引才算硬证据。**列出具体来源而不是「不含某些词」** ——
 # 反向写法在某天多出新格式时会静默把真证据降级。
@@ -90,7 +89,8 @@ def test_自述档绝不能被当成官方档():
     assert a == "self_reported" and b == "official"
 
 
-def test_真库自述档的真实数量():
+@pytest.mark.real_library
+def test_真库自述档的真实数量(real_library_evidence):
     """⚠ 钉住「2299」这个量级，因为它曾被**低估 9 倍**。
 
     第一版写「~250」，成因是只看了 evidence 分组的 top5 ——
@@ -100,10 +100,7 @@ def test_真库自述档的真实数量():
     ⇒ 「按分组抽样估算总量」不可靠：要么全量数，要么不写数字。
     这条判据存在的意义就是让下一次有人抽样时**当场红掉**。
     """
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         rows = [r[0] for r in c.execute(
             "SELECT meta_json FROM papers "
@@ -138,11 +135,9 @@ def test_真库自述档的真实数量():
 #   同型判据（`assert "结论" in src`）在本项目出现多次，
 #   要么让它真的验行为，要么别留 —— 留着只给虚假的安全感。
 
-def test_真库两档都存在():
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+@pytest.mark.real_library
+def test_真库两档都存在(real_library_evidence):
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         rows = [r[0] for r in c.execute(
             "SELECT meta_json FROM papers "
@@ -164,5 +159,4 @@ def test_真库两档都存在():
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

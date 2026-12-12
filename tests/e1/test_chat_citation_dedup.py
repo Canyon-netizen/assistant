@@ -67,23 +67,31 @@ class _FakeRetriever:
         return {"ok": True, "detail": "fake"}
 
 
-def _patch(monkeypatch, hits):
-    import app.backend.chat as chat
+@pytest.fixture
+def fake_retriever(monkeypatch, tmp_path):
+    from app.backend import chat
+    from indexer import search
 
-    fake = _FakeRetriever(hits)
-    import indexer.search as search
-    monkeypatch.setattr(search, "PaperRetriever", lambda *a, **k: fake)
+    db_path = tmp_path / "papers.db"
+    db_path.touch()  # The retriever is replaced, but the production path checks for this file first.
+    monkeypatch.setattr(chat, "_papers_db_path", lambda: db_path)
     monkeypatch.setattr(chat, "_title_zh_map", lambda ids: {i: "" for i in ids})
-    return fake
+
+    def install(hits):
+        fake = _FakeRetriever(hits)
+        monkeypatch.setattr(search, "PaperRetriever", lambda *args, **kwargs: fake)
+        return fake
+
+    return install
 
 
 # ── 判据 ────────────────────────────────────────────────────────
 
-def test_同一篇论文的多个块只留一条(monkeypatch):
+def test_同一篇论文的多个块只留一条(fake_retriever):
     """实测里「大模型幻觉问题」4 条来源全是 1 篇。"""
     from app.backend.chat import retrieve_sources_detailed
 
-    _patch(monkeypatch, [
+    fake_retriever([
         _hit("p1", 0.9, "1 Intro"), _hit("p1", 0.8, "2 Method"),
         _hit("p1", 0.7, "3 Results"), _hit("p1", 0.6, "4 Conclusion"),
     ])
@@ -92,12 +100,12 @@ def test_同一篇论文的多个块只留一条(monkeypatch):
     assert len(src) == 1, f"4 条来源其实只有 1 篇论文：{[s['paper_id'] for s in src]}"
 
 
-def test_去重后仍要凑满top_k篇不同的论文(monkeypatch):
+def test_去重后仍要凑满top_k篇不同的论文(fake_retriever):
     """多取块 → 去重 → 截到 top_k。真正缺篇数时如实少给。"""
     from app.backend.chat import retrieve_sources_detailed
 
     # 前 4 个块全是 p1/p2，p3..p6 藏在后面
-    _patch(monkeypatch, [
+    fake_retriever([
         _hit("p1", 0.9), _hit("p1", 0.85), _hit("p2", 0.8), _hit("p2", 0.75),
         _hit("p3", 0.7), _hit("p4", 0.65), _hit("p5", 0.6), _hit("p6", 0.55),
     ])
@@ -107,10 +115,10 @@ def test_去重后仍要凑满top_k篇不同的论文(monkeypatch):
     assert len(set(ids)) == 4, f"仍有重复：{ids}"
 
 
-def test_同一篇保留分数最高的那个块(monkeypatch):
+def test_同一篇保留分数最高的那个块(fake_retriever):
     from app.backend.chat import retrieve_sources_detailed
 
-    _patch(monkeypatch, [
+    fake_retriever([
         _hit("p1", 0.90, "2 Method"), _hit("p1", 0.95, "1 Intro"),
         _hit("p2", 0.5),
     ])
@@ -121,11 +129,11 @@ def test_同一篇保留分数最高的那个块(monkeypatch):
         f"应保留分数最高的块（0.95 / 1 Intro），实际 {p1[0]['section']}")
 
 
-def test_编号在去重之后重排且连续(monkeypatch):
+def test_编号在去重之后重排且连续(fake_retriever):
     """`[1][2][3][4]` 必须各自指向不同的条目，不能出现 `[1] [1] [3] [4]`。"""
     from app.backend.chat import retrieve_sources_detailed
 
-    _patch(monkeypatch, [
+    fake_retriever([
         _hit("p1", 0.9), _hit("p1", 0.8), _hit("p2", 0.7), _hit("p3", 0.6),
     ])
     src, _ = retrieve_sources_detailed("x", 4)
@@ -133,31 +141,31 @@ def test_编号在去重之后重排且连续(monkeypatch):
     assert ns == list(range(1, len(src) + 1)), f"编号不连续：{ns}"
 
 
-def test_去重后不足top_k时如实少给不拿重复项凑数(monkeypatch):
+def test_去重后不足top_k时如实少给不拿重复项凑数(fake_retriever):
     from app.backend.chat import retrieve_sources_detailed
 
-    _patch(monkeypatch, [_hit("p1", 0.9), _hit("p1", 0.8)])
+    fake_retriever([_hit("p1", 0.9), _hit("p1", 0.8)])
     src, st = retrieve_sources_detailed("x", 4)
     assert len(src) == 1, f"只有 1 篇论文，不该拿重复项凑成 4 条：{len(src)}"
     # 如实说清少了 —— 界面可以据此告诉用户「只找到 1 篇」
     assert st.get("unique_papers") == 1, st
 
 
-def test_去重不改变零命中与降级路径(monkeypatch):
+def test_去重不改变零命中与降级路径(fake_retriever):
     """0 命中 / 库不可用这两条路径不能被去重逻辑吞掉。"""
     from app.backend.chat import retrieve_sources_detailed
 
-    _patch(monkeypatch, [])
+    fake_retriever([])
     src, st = retrieve_sources_detailed("查不到的东西", 4)
     assert src == []
     assert st["state"] in ("empty", "no_index", "no_db", "error"), st
 
 
-def test_over_fetch不会无限放大(monkeypatch):
+def test_over_fetch不会无限放大(fake_retriever):
     """多取块要有上限，不能对 60 万块的库直接 ×10。"""
     from app.backend import chat
 
-    fake = _patch(monkeypatch, [])
+    fake = fake_retriever([])
     chat.retrieve_sources_detailed("x", 4)
     assert fake.calls, "没调过检索器"
     assert fake.calls[0] >= 4, f"至少要比 top_k 多取：{fake.calls[0]}"
@@ -165,7 +173,7 @@ def test_over_fetch不会无限放大(monkeypatch):
         f"over-fetch 没有上限：{fake.calls[0]} > RAG_MAX_FETCH={chat.RAG_MAX_FETCH}")
 
 
-def test_常数是公开的且是整数(monkeypatch):
+def test_常数是公开的且是整数():
     from app.backend import chat
 
     assert isinstance(chat.RAG_DEDUPE_FACTOR, int)
@@ -173,7 +181,7 @@ def test_常数是公开的且是整数(monkeypatch):
         "去重要多取块；factor=1 等于没去重（每个块都算新论文）")
 
 
-def test_实际生效的是下界而不是倍数(monkeypatch):
+def test_实际生效的是下界而不是倍数(fake_retriever):
     """⚠ 这条钉的是**实测出来的**事实，不是「倍数越大越好」。
 
     `fetch_n = min(max(top_k * RAG_DEDUPE_FACTOR, RAG_MIN_FETCH), RAG_MAX_FETCH)`，
@@ -196,7 +204,7 @@ def test_实际生效的是下界而不是倍数(monkeypatch):
     """
     from app.backend import chat
 
-    fake = _patch(monkeypatch, [])
+    fake = fake_retriever([])
     chat.retrieve_sources_detailed("x", chat.RAG_TOP_K)
     got = fake.calls[0]
     assert got == chat.RAG_MIN_FETCH, (
@@ -213,7 +221,7 @@ def test_实际生效的是下界而不是倍数(monkeypatch):
     assert got <= chat.RAG_MAX_FETCH, f"没有被上限夹住：{got}"
 
 
-def test_调大top_k时倍数才起作用(monkeypatch):
+def test_调大top_k时倍数才起作用(fake_retriever):
     """factor 不是死参数：top_k 大到一定程度它就该接管。
 
     ⚠⚠ 2026-10-17：原来这里**硬编码 `top_k=8`**。那在 `MIN=24` 时成立
@@ -229,7 +237,7 @@ def test_调大top_k时倍数才起作用(monkeypatch):
     # ⚖ 它不是「factor 接管的那条线」。前者会过期，后者不会。
     tk = chat.RAG_MIN_FETCH // chat.RAG_DEDUPE_FACTOR + 1
 
-    fake = _patch(monkeypatch, [])
+    fake = fake_retriever([])
     chat.retrieve_sources_detailed("x", tk)
     got = fake.calls[0]
     assert got > chat.RAG_MIN_FETCH, (
@@ -242,7 +250,7 @@ def test_调大top_k时倍数才起作用(monkeypatch):
     # ⚗⚠ 若哪天 MIN == MAX，这一条会立刻失败并把「常数失去了分辨力」喊出来 ——
     # ⚖ 那正是把 MAX 设成 48 时要避开的状态（见 chat.py 常量注释）。
     tk2 = chat.RAG_MAX_FETCH // chat.RAG_DEDUPE_FACTOR + 1
-    fake2 = _patch(monkeypatch, [])
+    fake2 = fake_retriever([])
     chat.retrieve_sources_detailed("x", tk2)
     got2 = fake2.calls[0]
     assert chat.RAG_MIN_FETCH < got2 <= chat.RAG_MAX_FETCH, (
@@ -258,14 +266,8 @@ def test_调大top_k时倍数才起作用(monkeypatch):
 # 这条跑真库（只读），用实测里退化最严重的那个查询。
 
 @pytest.mark.real_library
-def test_真库_大模型幻觉问题不再只给1篇(monkeypatch):
-    db = ROOT / "memory_store/papers.db"
-    if not db.exists():
-        pytest.skip("真库不在，跳过（不拿假库冒充真库）")
-
+def test_真库_大模型幻觉问题不再只给1篇(real_library_runtime):
     from app.backend import chat
-
-    monkeypatch.setenv("PAPERS_DB", str(db))
     src, st = chat.retrieve_sources_detailed("大模型幻觉问题", 4)
     ids = [s["paper_id"] for s in src]
     assert st["state"] == "ok", st

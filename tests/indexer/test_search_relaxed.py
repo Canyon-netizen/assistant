@@ -262,16 +262,14 @@ def test_exact_query_unchanged_by_this_feature():
 
 # ────────── 端到端（需要真库） ──────────
 
-@pytest.mark.skipif(
-    not (Path(__file__).resolve().parents[2] / "memory_store" / "papers.db").exists(),
-    reason="需要 memory_store/papers.db（837 chunk 中文摘要库）")
-def test_real_db_recall_limited_by_qualifier():
+@pytest.mark.real_library
+def test_real_db_recall_limited_by_qualifier(real_library_snapshot):
     """**核心回归**：本地库上，加限定词不该从 11 条掉到 0 条。
 
     这是本轮要修的真缺陷，不是构造出来的场景。
     """
     from indexer.search import PaperRetriever
-    r = PaperRetriever(str(_ROOT / "memory_store" / "papers.db"))
+    r = PaperRetriever(str(real_library_snapshot))
 
     base = r.retrieve("扩散模型", top_k=10)
     qualified = r.retrieve("扩散模型可控生成", top_k=10)
@@ -283,13 +281,11 @@ def test_real_db_recall_limited_by_qualifier():
         "放宽命中必须标 relaxed: %s" % [h["match"] for h in qualified]
 
 
-@pytest.mark.skipif(
-    not (Path(__file__).resolve().parents[2] / "memory_store" / "papers.db").exists(),
-    reason="需要 memory_store/papers.db")
-def test_real_db_never_returns_noise_flood():
+@pytest.mark.real_library
+def test_real_db_never_returns_noise_flood(real_library_snapshot):
     """「人类反馈强化学习」修前会捞回 385 条噪音，门控后必须收敛。"""
     from indexer.search import PaperRetriever
-    r = PaperRetriever(str(_ROOT / "memory_store" / "papers.db"))
+    r = PaperRetriever(str(real_library_snapshot))
     hits = r.retrieve("人类反馈强化学习", top_k=5)
     # 精确库里没这个主题，返回少量或 0 都算对，但不能是几百条
     assert len(hits) <= 10, "噪音门控失效，捞回了 %d 条" % len(hits)

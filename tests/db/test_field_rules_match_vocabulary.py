@@ -48,15 +48,16 @@ label 叫 `intervention` 而库里那个词叫 `activation_steering`。
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-DB = ROOT / "memory_store" / "papers.db"
 sys.path.insert(0, str(ROOT))
 
 from db.arxiv_pull import (  # noqa: E402
@@ -66,19 +67,14 @@ from db.arxiv_pull import (  # noqa: E402
     queries_from_library,
 )
 
-pytestmark = pytest.mark.skipif(
-    not DB.exists(), reason="需要真实论文库（词表守卫要在真词表上验）")
-
-
 @pytest.fixture(scope="module")
-def ro():
-    uri = "file:%s?mode=ro" % DB.resolve().as_uri()[7:]
-    c = sqlite3.connect(uri, uri=True)
-    yield c
-    c.close()
+def ro(real_library_evidence):
+    with closing(sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)) as conn:
+        yield conn
 
 
 # ── V1（承重）：词表守卫 ─────────────────────────────────────────
+@pytest.mark.real_library
 def test_V1_every_rule_label_exists_in_real_vocabulary(ro):
     """把 FIELD_RULES 的 label 换成库里不存在的词 ⇒ 立刻变红。
 
@@ -93,12 +89,10 @@ def test_V1_every_rule_label_exists_in_real_vocabulary(ro):
             missing.append("%s.%s" % (r.get("axis", "task"), r["label"]))
     assert not missing, (
         f"{len(missing)}/{len(FIELD_RULES)} 条规则的 label 在真库词表里不存在，"
-        f"它们**永远派生不出来**：{missing}\n"
-        f"⇒ 夜间任务会一直走兜底订阅，拉与用户订阅无关的论文。"
-        f"要么改 label，要么调阈值 —— 但那只是让它变绿，不是让它有用。")
+        f"这些方向无法从当前快照派生：{missing}")
 
 
-def test_V1b_steering_direction_is_represented(ro):
+def test_V1b_steering_direction_is_represented():
     """用户订阅的是 steering / controllability / agent_rl。
 
     `activation_steering`(151) 与 `value_alignment`(64) 是这三个方向
@@ -112,6 +106,7 @@ def test_V1b_steering_direction_is_represented(ro):
 
 
 # ── V2：真库派生出来的不是兜底 ───────────────────────────────────
+@pytest.mark.real_library
 def test_V2_real_db_does_not_fall_back(ro):
     r = queries_from_library(ro)
     assert r["subscription"] != FALLBACK_SUBSCRIPTION, \
@@ -121,6 +116,7 @@ def test_V2_real_db_does_not_fall_back(ro):
     assert r["subscription"]["name"] == "from-library"
 
 
+@pytest.mark.real_library
 def test_V2b_derived_queries_are_not_the_generic_fallback(ro):
     # ⚠ 我第一版签名写成 `(r=None, ro=None)`，pytest 会把连接塞进 `r`
     #   而 `ro` 留 None ⇒ `queries_from_library(None)` 抛
@@ -133,6 +129,7 @@ def test_V2b_derived_queries_are_not_the_generic_fallback(ro):
 
 
 # ── V3：steering 真的在派生结果里（够到 max_subs 就得在）──────────
+@pytest.mark.real_library
 def test_V3_steering_survives_generation(ro):
     """把上限放开到规则总数，steering 必须在里面。
 
@@ -154,10 +151,18 @@ def test_V3_steering_survives_generation(ro):
     """
     r = queries_from_library(ro, max_subs=len(FIELD_RULES) + 1)
     labels = {d["label"] for d in r["derived"]}
-    assert "activation_steering" in labels, \
-        f"规则配对了却仍派生不出 steering：{sorted(labels)}"
+    steering_reasons = [
+        rule["reason"]
+        for rule in r["skipped"] + r.get("missing", [])
+        if rule["label"] == "activation_steering"
+    ]
+    assert "activation_steering" in labels, (
+        f"当前快照未派生 steering，已派生方向：{sorted(labels)}。"
+        f"原因：{steering_reasons}"
+    )
 
 
+@pytest.mark.real_library
 def test_V3b_max_subs_cap_actually_caps(ro):
     """上限必须真的起作用 —— 否则「调大它」这个建议就是假的。"""
     few = queries_from_library(ro, max_subs=3)
@@ -165,6 +170,7 @@ def test_V3b_max_subs_cap_actually_caps(ro):
     assert len(few["subscription"]["keywords"]) == 3, few["subscription"]
 
 
+@pytest.mark.real_library
 def test_V3c_dropped_rules_are_reported_with_reason(ro):
     """被上限砍掉的必须能查到为什么，不能静默消失。"""
     r = queries_from_library(ro, max_subs=3)
@@ -173,6 +179,7 @@ def test_V3c_dropped_rules_are_reported_with_reason(ro):
 
 
 # ── V4：两种病因必须分开报 ───────────────────────────────────────
+@pytest.mark.real_library
 def test_V4_vocabulary_mismatch_is_separate_from_threshold(ro):
     """`missing` 记录未观测标签，`skipped` 记录本轮未入选方向。"""
     r = queries_from_library(ro)
@@ -184,6 +191,7 @@ def test_V4_vocabulary_mismatch_is_separate_from_threshold(ro):
             f"词表问题被塞进了 skipped：{s}"
 
 
+@pytest.mark.real_library
 def test_V4b_missing_is_populated_when_a_rule_is_absent(ro, monkeypatch):
     """塞一条库里不存在的规则 ⇒ 必须出现在 `missing`，且 `skipped` 里没有。"""
     import db.arxiv_pull as M
@@ -201,6 +209,7 @@ def test_V4b_missing_is_populated_when_a_rule_is_absent(ro, monkeypatch):
 
 
 # ── V5：method 轴规则从 method 轴取数 ────────────────────────────
+@pytest.mark.real_library
 def test_V5_tag_counts_is_per_axis(ro):
     task = _tag_counts(ro, "task")
     method = _tag_counts(ro, "method")
@@ -211,6 +220,7 @@ def test_V5_tag_counts_is_per_axis(ro):
     assert "rl_agents" in task, "rl_agents 不在 task 轴"
 
 
+@pytest.mark.real_library
 def test_V5b_steering_rule_reads_method_axis(ro, monkeypatch):
     """把 method 计数打成 0（模拟「只数 task」）⇒ steering 必须派生不出来。"""
     import db.arxiv_pull as M
@@ -224,13 +234,29 @@ def test_V5b_steering_rule_reads_method_axis(ro, monkeypatch):
 
 
 # ── V6 / V7：CLI 与结构 ──────────────────────────────────────────
-def test_V6_max_subs_flag_reaches_the_derivation():
+def test_V6_max_subs_flag_reaches_the_derivation(tmp_path):
+    from db import connect
+
+    db_path = tmp_path / "papers.db"
+    tags = ["rl_agents", "rl_algorithms", "llm_reasoning", "interpretability"]
+    metadata = json.dumps({"categories": {"task": tags}})
+    with closing(connect(str(db_path))) as conn, conn:
+        conn.executemany(
+            "INSERT INTO papers (id, title, meta_json) VALUES (?, ?, ?)",
+            [(f"paper-{i}", f"Sample {i}", metadata) for i in range(30)],
+        )
+
     p = subprocess.run(
         [sys.executable, "scripts/papers/arxiv_pull.py", "--dry-run",
-         "--max-subs", "3"], cwd=ROOT, capture_output=True, text=True, timeout=300)
+         "--db", str(db_path), "--max-subs", "3"],
+        cwd=ROOT,
+        env=dict(os.environ, ASSISTANT_DATA_DIR=str(tmp_path), PAPERS_DB=str(db_path)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert p.returncode == 0, p.stdout + p.stderr
-    assert "（3 条检索式）" in p.stdout, \
-        f"--max-subs 没生效：{p.stdout[:400]}"
+    assert "订阅：from-library（3 条检索式）" in p.stdout, p.stdout
 
 
 def test_V7_every_rule_declares_axis_and_fields():

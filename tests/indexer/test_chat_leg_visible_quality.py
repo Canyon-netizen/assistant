@@ -54,6 +54,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.real_library
+
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
@@ -143,36 +145,32 @@ def _visible_sources(hits):
 
 
 @pytest.fixture(scope="module")
-def visible(real_library_db: Path):
+def visible(real_library_snapshot: Path):
     """跑一遍**全库**生产形状，把用户实际看到的段收在一起。"""
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
     out = []
     for q in QUERIES:
-        r = PaperRetriever(db_path=str(real_library_db))
+        r = PaperRetriever(db_path=str(real_library_snapshot))
         hits = r.retrieve(q, top_k=FETCH_N, use_vector=False)
         out.append((q, _visible_sources(hits), len(hits)))
     return out
 
 
 @pytest.fixture(scope="module")
-def scoped_visible(real_library_db: Path):
+def scoped_visible(real_library_snapshot: Path):
     """跑一遍**单篇作用域**生产形状。"""
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
     out = []
     for pid, q in SCOPED_CASES:
-        r = PaperRetriever(db_path=str(real_library_db))
+        r = PaperRetriever(db_path=str(real_library_snapshot))
         hits = r.retrieve(q, top_k=FETCH_N, use_vector=False, paper_scope=pid)
         out.append((pid, q, _visible_sources(hits), hits))
     return out
 
 
-def test_装置自证_跑的是真库(real_library_db: Path) -> None:
+def test_装置自证_跑的是真库(real_library_snapshot: Path) -> None:
     """⚠ 装置不对 = 后面全白测：打到了沙箱/空库，上面那些断言会**空过**。"""
     import sqlite3
 
-    con = sqlite3.connect("file:%s?mode=ro" % real_library_db, uri=True)
+    con = sqlite3.connect("file:%s?mode=ro" % real_library_snapshot, uri=True)
     try:
         n_chunks = con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_papers = con.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
@@ -252,18 +250,16 @@ def test_单篇作用域_展示面_每段都有可读正文(scoped_visible) -> N
                 % (pid, q, h.get("chunk_id"), len(text)))
 
 
-def test_清单问答_引文必须保留(real_library_db: Path) -> None:
+def test_清单问答_引文必须保留(real_library_snapshot: Path) -> None:
     """★★ 反向守卫：**不能**把「用户要清单」这件事也一起剔掉。
 
     ⚖ 用户明说「它引用了哪些工作」时，那份清单**正是他要的**
       ⇒ 过滤必须让路（与参考段那档同一个 `keep_references` 闸）。
     ⚠ 缺这条 ⇒ 有人把过滤做过头时，这条会先红。
     """
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
     kept_any = False
     for pid, q in CITATION_LIST_QUERIES:
-        r = PaperRetriever(db_path=str(real_library_db))
+        r = PaperRetriever(db_path=str(real_library_snapshot))
         hits = r.retrieve(q, top_k=FETCH_N, use_vector=False, paper_scope=pid)
         n_cite = sum(1 for h in hits
                      if _is_citation_entry(h.get("text") or ""))
@@ -273,7 +269,7 @@ def test_清单问答_引文必须保留(real_library_db: Path) -> None:
         "清单问答一条引文都没留下 ⇒ 过滤把「用户要清单」这件事也一起剔掉了")
 
 
-def test_清单问答_过滤整段没跑(real_library_db: Path) -> None:
+def test_清单问答_过滤整段没跑(real_library_snapshot: Path) -> None:
     """★★ 这一条是「清单问答」那条的**精确版** —— 前一条只查「还有引文」。
 
     ⚠⚠ **前一条抓不到「过滤也跑了、但清单块恰好没被剔」这种情况**
@@ -285,10 +281,8 @@ def test_清单问答_过滤整段没跑(real_library_db: Path) -> None:
     ⚖ 这也让「静默过滤」无处藏身：`dropped_cites` 是产品报出来的数，
       判据读的就是它 ⇒ 谎报它也会红。
     """
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
     for pid, q in CITATION_LIST_QUERIES:
-        r = PaperRetriever(db_path=str(real_library_db))
+        r = PaperRetriever(db_path=str(real_library_snapshot))
         hits = r.retrieve(q, top_k=FETCH_N, use_vector=False, paper_scope=pid)
         dropped = {h.get("dropped_cites") for h in hits}
         assert dropped == {0}, (

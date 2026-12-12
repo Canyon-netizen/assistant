@@ -128,15 +128,14 @@ def mixed_db(tmp_path):
 
 # ────────── 1. 语义等价：两条取数路给同一个答案 ──────────
 
-def test_候选级判定与全表判定逐条一致(real_library_db: Path):
+@pytest.mark.real_library
+def test_候选级判定与全表判定逐条一致(real_library_snapshot: Path):
     """★ 本轮的第一条判据：候选级与全表**逐条一致**。
 
     ⚖ 期望值由本文件自己的 SQL 算（`_期望_候选级`）⇒ 尺子不自证。
     ⚖ 这条是「语义没变」的**唯一硬证据** —— 优化若悄悄改了行为，这里会红。
     """
-    db = str(real_library_db)
-    if not Path(db).exists():
-        pytest.skip("需要 memory_store/papers.db")
+    db = str(real_library_snapshot)
     r = PaperRetriever(db_path=db)
     for q in ("large language model", "reinforcement learning",
               "attention mechanism", "graph neural network"):
@@ -149,15 +148,14 @@ def test_候选级判定与全表判定逐条一致(real_library_db: Path):
             % (q, sorted(got - want)[:5], sorted(want - got)[:5]))
 
 
-def test_候选级判定与全表扫描口给出同一个答案(real_library_db: Path):
+@pytest.mark.real_library
+def test_候选级判定与全表扫描口给出同一个答案(real_library_snapshot: Path):
     """★ 同一批候选，两条**产品里的路**必须给同一个答案。
 
     ⚖ 这条比上一条更强：它比的是**两个产品入口**（候选级 vs 全表扫描口），
     而全表扫描口是**旧实现** ⇒ 旧实现还在、还能被拿来对照。
     """
-    db = str(real_library_db)
-    if not Path(db).exists():
-        pytest.skip("需要 memory_store/papers.db")
+    db = str(real_library_snapshot)
     r = PaperRetriever(db_path=db)
     for q in ("large language model", "diffusion model",
               "retrieval augmented generation"):

@@ -16,14 +16,13 @@
 """
 from __future__ import annotations
 
-import sqlite3
-import sys
 import json
+import sqlite3
 import tempfile
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[2]
-DB = _ROOT / "memory_store" / "papers.db"
+import pytest
+
 
 # ⚠ 「正文覆盖率」**只有一个定义**：`scripts/papers/score_papers.py::_basis_of`。
 #   本文件自己实现一份，就会像 2026-10-08 之前那样漂移成「有 chunk 率」，
@@ -74,16 +73,14 @@ def test_引用数全0时排序退化成常量函数():
     print("    有一条 999 → 首条 %s" % got2[0])
 
 
-def test_真库引用数不足以支撑重要性排序():
+@pytest.mark.real_library
+def test_真库引用数不足以支撑重要性排序(real_library_evidence):
     """真库这一条**只做提示**：覆盖率一旦上来，它会自己红并要求改写。
 
     之所以保留：它不判别行为，但能在状态真变了的那天**叫一声**。
     而上面那条才是判别力所在。
     """
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         total = c.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
         nz = c.execute("SELECT COUNT(*) FROM papers WHERE citation_count > 0"
@@ -183,7 +180,8 @@ def test_未知的新形态不得被猜成正文():
     assert _basis_of(legacy, True) == "fulltext", legacy
 
 
-def test_正文覆盖率只测量并守住不变量():
+@pytest.mark.real_library
+def test_正文覆盖率只测量并守住不变量(real_library_evidence):
     """真库这一条**只做提示**，不再拿覆盖率当阈值（2026-10-12）。
 
     原版断言 `ratio < 0.20`，已随数据增长失效（实测 25.4%）。
@@ -195,10 +193,7 @@ def test_正文覆盖率只测量并守住不变量():
     它守的是**一族的真缺陷**（`chunk_basis` 残留 / 重切块把内容清空），
     而不是某一天的快照。
     """
-    if not DB.exists():
-        print("    跳过：真库不存在")
-        return
-    c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+    c = sqlite3.connect(real_library_evidence.as_uri() + "?mode=ro", uri=True)
     try:
         rows = c.execute("SELECT id, meta_json FROM papers").fetchall()
         body = {r[0] for r in c.execute("SELECT DISTINCT paper_id FROM chunks")}
@@ -264,5 +259,4 @@ def test_变异没红必须先分清是谁的错():
 
 
 if __name__ == "__main__":
-    import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

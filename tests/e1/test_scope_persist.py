@@ -111,7 +111,6 @@ def test_流式路径带作用域时标True(fake_store, monkeypatch):
     """`stream_chat_response` 收 `paper_id` —— 那才是真作用域那一路。"""
     import asyncio
     monkeypatch.setattr(C, "build_llm_client", lambda: (_FakeLLM(), ""))
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(ROOT / "memory_store"))
 
     async def go():
         async for _ in C.stream_chat_response(
@@ -155,26 +154,11 @@ def test_三处落盘点都带标记():
 
 # ── 2. 真库画像：证明「全库只命中 1 篇」不是边角情况 ──────────────
 
-def test_真库存在只命中一篇的生僻专名(monkeypatch):
-    """把「反推是错的」这条钉成可回归的事实。
-
-    ⚠ 只读真库。**必须显式把 `ASSISTANT_DATA_DIR` 指回 `memory_store/`** ——
-    根 conftest 把它指向了沙箱。不改的话 `retrieve_sources_detailed`
-    查的是沙箱那个空库，于是永远找不到「只命中一篇」的词，
-    一条本该守护真命题的判据就这么静悄悄 skip 掉了。
-    （2026-10-03 实测：直接调能找到 AcoustoBots / EconSimulacra / COLMAR
-    三个，在 pytest 里却 skip —— 症状是「skip」，真因是**量错了库**。
-    又一次踩到「选错环境变量 = 假绿」的同族坑，这次的变体是「假 skip」。）
-
-    若哪天语料变大到任何查询都命中多篇，这条会红 ——
-    那是好事，提醒重新评估前端还需不需要那个判断。
-    """
-    db = ROOT / "memory_store" / "papers.db"
-    if not db.is_file():
-        pytest.skip("真库不在，跳过")
-    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(ROOT / "memory_store"))
+@pytest.mark.real_library
+def test_真库存在只命中一篇的生僻专名(real_library_runtime):
+    """从明确选择的论文库查找只召回一篇的普通全库查询。"""
     import sqlite3
-    conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+    conn = sqlite3.connect(real_library_runtime.as_uri() + "?mode=ro", uri=True)
     try:
         words = set()
         for (a,) in conn.execute(

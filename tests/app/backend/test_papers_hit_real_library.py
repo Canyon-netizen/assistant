@@ -60,6 +60,8 @@ if str(_ROOT) not in sys.path:
 from app.backend import library  # noqa: E402
 from core.chunk_quality import KIND_BODY, KIND_EMPTY, KIND_REFERENCE  # noqa: E402
 
+pytestmark = pytest.mark.real_library
+
 #: ⚠⚠ **本文件自己的尺子**（不是产品的）—— 判「这个块是不是引文条目」。
 #:
 #: 口径：`大写词, 空格 大写字母.` 出现 **≥2** 处（`Zhang, Q.` / `Nachum, S.`）。
@@ -91,18 +93,11 @@ def _plain(resp) -> dict:
 
 
 @pytest.fixture(scope="module")
-def real_env(real_library_db: Path):
-    """把 `library` 指到**真库**上。
-
-    ⚖ module 级 ⇒ 三条真实查询**只跑一次**（实测 4.5 s），
-      而不是每个用例重跑一遍（那要 27 s）。
-    """
-    if not real_library_db.exists():
-        pytest.skip("需要 memory_store/papers.db")
-    mp = pytest.MonkeyPatch()
-    mp.setenv("PAPERS_DB", str(real_library_db))
-    yield real_library_db
-    mp.undo()
+def real_env(real_library_snapshot: Path):
+    """让三次真实语料查询共用一个测试副本。"""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PAPERS_DB", str(real_library_snapshot))
+        yield real_library_snapshot
 
 
 @pytest.fixture(scope="module")
@@ -124,7 +119,7 @@ def test_装置自证_跑的是真库(real_env: Path) -> None:
     """⚠ 装置不对 = 后面全白测：打到了沙箱/空库，上面那些断言会**空过**。"""
     import sqlite3
 
-    con = sqlite3.connect("file:%s?mode=ro" % real_env, uri=True)
+    con = sqlite3.connect(real_env.as_uri() + "?mode=ro", uri=True)
     try:
         n_chunks = con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_papers = con.execute("SELECT COUNT(*) FROM papers").fetchone()[0]

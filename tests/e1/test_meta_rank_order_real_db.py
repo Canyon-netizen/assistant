@@ -58,18 +58,16 @@ import json
 import random
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.real_library
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-REAL_DB = ROOT / "memory_store" / "papers.db"
-
-pytestmark = pytest.mark.skipif(
-    not REAL_DB.exists(), reason="真库不在，跳过（不拿假库冒充真库）")
 
 # 真实科研问句：取仓库自带评测集的前 8 条。
 # ⚠ 用**真实问句**而不是合成高频词（`controlled` / `denotes` 那种）——
@@ -98,40 +96,33 @@ QUESTIONS = _questions()
 IDS = ["q%02d" % (i + 1) for i in range(len(QUESTIONS))]
 
 
-def _abstract_only_titles(k: int = 8, seed: int = 20261007):
+def _abstract_only_titles(snapshot: Path, k: int = 8, seed: int = 20261007):
     """从真库里抽「只有摘要、没有正文块」的论文标题当查询。
 
     标准答案 = 那一篇自己 ⇒ 这正是「用户查某篇论文」那个动作。
     """
-    try:
-        conn = sqlite3.connect("file:%s?mode=ro" % REAL_DB, uri=True, timeout=5.0)
-        conn.execute("PRAGMA query_only=ON")
-    except sqlite3.Error as e:  # noqa: BLE001
-        pytest.skip("真库连不上：%s: %s" % (type(e).__name__, e), allow_module_level=True)
-    try:
+    with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
         rows = conn.execute(
             "SELECT id, title FROM papers p "
             "WHERE length(coalesce(trim(p.abstract),''))>0 "
             "  AND NOT EXISTS (SELECT 1 FROM chunks ch WHERE ch.paper_id=p.id) "
             "  AND length(trim(coalesce(p.title,''))) BETWEEN 20 AND 120"
         ).fetchall()
-    finally:
-        conn.close()
     rnd = random.Random(seed)
     rnd.shuffle(rows)
     return [{"pid": r[0], "title": (r[1] or "").strip()} for r in rows[:k]]
 
 
-def _retr():
+def _retr(snapshot: Path):
     from indexer.search import PaperRetriever
-    return PaperRetriever(db_path=str(REAL_DB))
+    return PaperRetriever(db_path=str(snapshot))
 
 
 def _score(h):
     return float(h.get("score") or 0.0)
 
 
-def _hit(pid):
+def _hit(retriever, pid):
     """命中判定用的 paper 键 —— 必须**用检索器自己的口径**。
 
     ⚠ 第一版写成 `SELECT base_id FROM papers WHERE id=?`，而 `papers` 表
@@ -140,9 +131,8 @@ def _hit(pid):
       在查一个不存在的列，红得毫无道理。
     ⇒ 改成调用检索器自己的 `_base_paper_id`，口径与 `retrieve` 返回的一致。
     """
-    r = _retr()
     try:
-        return str(r._base_paper_id(str(pid)))
+        return str(retriever._base_paper_id(str(pid)))
     except AttributeError:                      # 口径改名时的兜底
         return str(pid)
 
@@ -151,11 +141,11 @@ def _hit(pid):
 
 
 @pytest.mark.parametrize("q", QUESTIONS, ids=IDS)
-def test_真库_所有命中按分数非增序(q):
+def test_真库_所有命中按分数非增序(q, real_library_snapshot):
     """⚠ 政策 A 的症状：正文腿 0.0130 后面紧跟摘要腿的 0.0167 ——
     而 0.0167 是**全场最高分**。排序与分数自相矛盾。
     """
-    hits = _retr().retrieve(q, top_k=10, use_vector=False)
+    hits = _retr(real_library_snapshot).retrieve(q, top_k=10, use_vector=False)
     assert len(hits) >= 2, f"这条查询只召回 {len(hits)} 条，判据成了空跑：{q[:40]}"
     scores = [_score(h) for h in hits]
     bad = [(i, "%.6f" % scores[i], "%.6f" % scores[i + 1])
@@ -171,9 +161,9 @@ def test_真库_所有命中按分数非增序(q):
 
 
 @pytest.mark.parametrize("q", QUESTIONS, ids=IDS)
-def test_真库_第一条就是分数最高的那条(q):
+def test_真库_第一条就是分数最高的那条(q, real_library_snapshot):
     """R1 的可观测形式，比它更直白：**排第一的不是分数最高的那条**。"""
-    hits = _retr().retrieve(q, top_k=10, use_vector=False)
+    hits = _retr(real_library_snapshot).retrieve(q, top_k=10, use_vector=False)
     assert len(hits) >= 2, f"只召回 {len(hits)} 条：{q[:40]}"
     best = max(_score(h) for h in hits)
     assert _score(hits[0]) == pytest.approx(best), (
@@ -188,14 +178,14 @@ def test_真库_第一条就是分数最高的那条(q):
 
 
 @pytest.mark.parametrize("top_k", [4, 8, 10])
-def test_真库_top_k是上限(top_k):
+def test_真库_top_k是上限(top_k, real_library_snapshot):
     """⚠ 实测真库 50 条真实问句：`top_k=10` 实返中位 **20** 条、
     50/50 全部超预算。调用方通常按 top_k 渲染 ⇒ 拿到的比预期多一倍。
 
     截断在 `search.py:2268` 的 `ranked` 里，**早于**追加；
     `:2970` 直接 `return top`，追加之后没有再截。
     """
-    hits = _retr().retrieve(QUESTIONS[0], top_k=top_k, use_vector=False)
+    hits = _retr(real_library_snapshot).retrieve(QUESTIONS[0], top_k=top_k, use_vector=False)
     assert len(hits) <= top_k, (
         "top_k=%d 却交回 %d 条：%r"
         % (top_k, len(hits),
@@ -206,20 +196,22 @@ def test_真库_top_k是上限(top_k):
 # ═════════════ R3 「查那篇论文」时目标得进 top10 ═════════════
 
 
-@pytest.mark.parametrize("case", _abstract_only_titles(),
-                         ids=lambda c: c["pid"])
-def test_真库_只摘要的论文要能被标题查到(case):
+def test_真库_只摘要的论文要能被标题查到(real_library_snapshot):
     """⚠ 这是整件事的落点，也是用户最直接的那个动作：「我要找这篇」。
 
     实测（50 条真库标题）：政策 A 下目标在 top10 里 **0/50**。
     它明明命中了、分数还是全场最高，却排在第 31~41 位。
     """
-    hits = _retr().retrieve(case["title"], top_k=10, use_vector=False)
-    target = _hit(case["pid"])
-    got = [str(h.get("paper_id")) for h in hits]
-    assert target in got, (
-        "查这篇的**完整标题**，它不在 top10 里：%s\n"
-        "  库里有 %d 条命中，第一条是 %s"
-        % (case["title"][:60], len(hits),
-           (hits[0].get("title") or "")[:50] if hits else "（空）")
-    )
+    retriever = _retr(real_library_snapshot)
+    cases = _abstract_only_titles(real_library_snapshot)
+    assert cases, "真实快照没有可供标题检索验证的仅摘要论文"
+    for case in cases:
+        hits = retriever.retrieve(case["title"], top_k=10, use_vector=False)
+        target = _hit(retriever, case["pid"])
+        got = [str(h.get("paper_id")) for h in hits]
+        assert target in got, (
+            "查这篇的**完整标题**，它不在 top10 里：%s\n"
+            "  库里有 %d 条命中，第一条是 %s"
+            % (case["title"][:60], len(hits),
+               (hits[0].get("title") or "")[:50] if hits else "（空）")
+        )
