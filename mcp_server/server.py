@@ -78,7 +78,7 @@ class Service:
                     arguments["conn"] = None
                 elif name not in ("memory_search", "memory_write", "meeting_pptx_revise"):
                     arguments["conn"] = stack.enter_context(closing(connect(
-                        self.papers_db, ensure_schema=False, require_existing=name == "papers_search",
+                        self.papers_db, ensure_schema=False, require_existing=True,
                     )))
                 if name in ("papers_search", "papers_recommend"):
                     arguments.update(retriever=self.retriever, use_vector=self.use_vector)
@@ -93,9 +93,18 @@ class Service:
             raise ToolError(str(exc)) from exc
         except sqlite3.OperationalError as exc:
             error = str(exc)
-            if name == "papers_search" and not Path(self.papers_db).exists():
+            uses_papers_db = (
+                name not in ("memory_search", "memory_write", "meeting_pptx_revise")
+                and not (name == "notes_get" and arguments.get("project_id") is not None)
+            )
+            if uses_papers_db and not Path(self.papers_db).exists():
                 status = "task_error"
                 error = "论文库文件不存在。请恢复已配置的论文库，或导入论文后重试。"
+                raise ToolError(error) from exc
+            sqlite_error = getattr(exc, "sqlite_errorname", "") or ""
+            if sqlite_error.startswith("SQLITE_CANTOPEN") or "unable to open" in error.lower():
+                status = "infra_error"
+                error = "数据库暂时无法打开。请检查文件路径和访问权限。"
                 raise ToolError(error) from exc
             if any(keyword in error.lower() for keyword in _RETRYABLE_SQLITE_ERRORS):
                 status = "infra_error"

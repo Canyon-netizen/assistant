@@ -18,10 +18,10 @@ from core.arxiv_lookup import fetch_by_id, search_title, semantic_candidates
 
 
 @contextmanager
-def read_library(path):
-    """不存在的库视为空；已有库损坏时抛出，不能冒充没有论文。"""
+def read_library(path, *, require_existing=False):
+    """允许初次使用时读取空库，已经绑定库文件的调用可要求其存在。"""
     path = Path(path)
-    if not path.exists():
+    if not require_existing and not path.exists():
         yield None
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
@@ -146,13 +146,14 @@ def _download_fulltext(conn, paper, paper_id, path, embed):
         return "unavailable"
 
 
-def add_arxiv_paper(arxiv_id, *, db_path=None, fetch_fulltext=True, http_get=None) -> dict:
+def add_arxiv_paper(arxiv_id, *, db_path=None, fetch_fulltext=True, http_get=None,
+                    require_existing=False) -> dict:
     """路由与 MCP 共用一次性写连接；显式路径用于 MCP 的 --papers-db。"""
     parsed = parse_arxiv_id(arxiv_id)
     if parsed is None:
         raise ValueError("请提供一个有效的 arXiv 编号")
     path = current_db_path() if db_path is None else db_path
-    with closing(db.connect(str(path), ensure_schema=True)) as conn:
+    with closing(db.connect(str(path), ensure_schema=True, require_existing=require_existing)) as conn:
         duplicate = find_existing(conn, arxiv_id=parsed["normalized"])
         if duplicate:
             return dict(status="ok", result="duplicate", **duplicate)

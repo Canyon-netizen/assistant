@@ -561,6 +561,52 @@ def test_service_rejects_shared_db_path(tmp_path):
         Service(tmp_path / "same.db", tmp_path / "same.db")
 
 
+def test_active_service_does_not_replace_a_moved_database(service, library, monkeypatch):
+    from app.backend import paper_add
+
+    path = library["papers_db"]
+    moved = path.with_name("relocated.db")
+    path.rename(moved)
+    monkeypatch.setattr(paper_add, "fetch_by_id", lambda *a, **k: pytest.fail("库失联时不应发起下载"))
+
+    with pytest.raises(ToolError) as missing:
+        service.papers_search("gamma")
+    assert not path.exists()
+    assert "论文库文件不存在" in str(missing.value)
+    assert _events(service)[-1][:2] == ("papers_search", "task_error")
+
+    with pytest.raises(ToolError, match="论文库文件不存在"):
+        service.papers_get(library["ids"][0])
+    assert not path.exists()
+    assert _events(service)[-1][:2] == ("papers_get", "task_error")
+
+    with pytest.raises(sqlite3.OperationalError):
+        service.retriever._connect()
+    assert not path.exists()
+
+    with pytest.raises(ToolError, match="论文库文件不存在"):
+        service.papers_add(arxiv_id="2610.12345")
+    assert not path.exists()
+
+    moved.rename(path)
+    assert service.papers_search("gamma")["items"]
+    assert service.papers_get(library["ids"][0])["paper_id"] == library["ids"][0]
+
+
+def test_connect_require_existing_rejects_special_paths_and_retriever_avoids_empty_db(tmp_path):
+    from indexer.search import PaperRetriever
+
+    with pytest.raises(ValueError, match="require_existing"):
+        connect(":memory:", require_existing=True)
+
+    missing = tmp_path / "absent.db"
+    retriever = PaperRetriever(db_path=str(missing))
+    assert retriever.retrieve("gamma", top_k=5) == []
+    assert retriever.semantic_status["state"] == "unavailable"
+    assert retriever._fts_error
+    assert not missing.exists()
+
+
 def test_service_rejects_missing_papers_database(tmp_path):
     papers_db = tmp_path / "missing.db"
     state_db = tmp_path / "state.db"
