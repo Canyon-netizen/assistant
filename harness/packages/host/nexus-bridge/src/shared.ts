@@ -800,6 +800,7 @@ export interface NexusWorkflowApproval {
 export interface NexusWorkflowRunItem {
   readonly run_id: string
   readonly name?: string
+  readonly task_context?: { readonly id: string } | null
   readonly workflow?: string
   readonly status?: string
   readonly approval?: NexusWorkflowApproval | null

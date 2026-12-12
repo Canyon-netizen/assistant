@@ -347,7 +347,12 @@ class TaskReviewStore:
 
 
 def register_task_review_routes(app):
-    from fastapi import HTTPException
+    from fastapi import Depends, HTTPException
+
+    from app.backend.security import require_local_origin
+
+    local = [Depends(require_local_origin)]
+
     def run(op):
         try: return {'status': 'ok', **op(TaskReviewStore())}
         except ReviewConflict as exc: raise HTTPException(409, str(exc)) from exc
@@ -355,11 +360,11 @@ def register_task_review_routes(app):
         except KeyError as exc: raise HTTPException(404, str(exc.args[0])) from exc
         except (TaskSourceError, OSError, sqlite3.Error) as exc: raise HTTPException(503, '科研验收存储不可用：' + str(exc)) from exc
     base = '/api/proactive/task-reminders/{task_id}/reviews'
-    @app.get(base)
+    @app.get(base, dependencies=local)
     def reviews(task_id: str): return run(lambda s: s.list(task_id))
-    @app.post(base + '/prepare')
+    @app.post(base + '/prepare', dependencies=local)
     def prepare(task_id: str, body: dict): return run(lambda s: {'prepared': s.prepare(task_id, body)})
-    @app.post(base)
+    @app.post(base, dependencies=local)
     def submit(task_id: str, body: dict): return run(lambda s: s.submit(task_id, body))
-    @app.get(base + '/requests/{request_id}')
+    @app.get(base + '/requests/{request_id}', dependencies=local)
     def receipt(task_id: str, request_id: str): return run(lambda s: {'review': s.request(task_id, request_id)})

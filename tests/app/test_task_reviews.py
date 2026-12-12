@@ -225,6 +225,17 @@ def test_live_api_error_contract_and_scoped_receipt(setup):
     assert client.get(url+'/requests/'+'d'*32).status_code==404
 
 
+def test_review_routes_require_local_origin(setup):
+    store, task, _, _, client = setup
+    base = f"/api/proactive/task-reminders/{task['id']}/reviews"
+    headers = {"origin": "https://outside.example"}
+    assert client.get(base, headers=headers).status_code == 403
+    assert client.get(f"{base}/requests/{'a' * 32}", headers=headers).status_code == 403
+    assert client.post(f"{base}/prepare", json={}, headers=headers).status_code == 403
+    assert client.post(base, json={}, headers=headers).status_code == 403
+    assert store.list(task["id"])["total"] == 0
+
+
 def test_directory_swap_cannot_read_outside_even_between_check_and_open(setup,monkeypatch):
     store,task,file,_,_=setup;root=store.history.root
     outside=root/'private';outside.mkdir();(outside/file.name).write_text('must not read')

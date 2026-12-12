@@ -8,6 +8,7 @@ import { proposalsEn, proposalsZh } from './proposals-locales.ts'
 import { planEn, planZh } from './project-plan-locales.ts'
 import { radarEn, radarZh } from './radar-locales.ts'
 import { readingEn, readingZh } from './reading-locales.ts'
+import { reviewEn, reviewZh } from './task-review-locales.ts'
 import { supportEn, supportZh } from './support-locales.ts'
 
 import { runtimeEn, runtimeZh } from './runtime-locales.ts'
@@ -25,6 +26,7 @@ export const zh = {
   ...readingZh,
   ...proposalsZh,
   ...supportZh,
+  ...reviewZh,
   'panel': '科研工作台',
   'title': 'Nexus 科研工作台',
   'subtitle': '直连本机论文库、Paper Studio 手稿工坊、组会/IM 简报、GPU 防封号监控与配额中心',
@@ -545,6 +547,7 @@ export const en: Record<NexusWorkbenchKey, string> = {
   ...readingEn,
   ...proposalsEn,
   ...supportEn,
+  ...reviewEn,
   'panel': 'Research',
   'title': 'Nexus Research Workbench',
   'subtitle': 'Direct bridge to Paper Library, Paper Studio, Meeting/IM Briefings, GPU Anti-Ban Monitor & Quota Center',

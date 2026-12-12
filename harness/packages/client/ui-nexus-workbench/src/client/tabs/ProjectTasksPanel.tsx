@@ -4,16 +4,19 @@ import type { Fetcher } from '../api.ts'
 import { fetchProjectTaskOutput, listProjectTaskLinks, type ProjectTaskLink, type ProjectTaskOutput } from '../project-tasks-api.ts'
 import { ProjectTaskResources } from './ProjectTaskResources.tsx'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
+import { isReviewTaskId, type OpenTaskReview } from '../task-review-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
 interface Props extends PropsLocale<'nexus.workbench'> {
   readonly projectId: string
   readonly targetTaskId?: string | undefined
+  readonly onReviewTask?: OpenTaskReview | undefined
+  readonly reviewRefresh?: number | undefined
   readonly showGpu?: boolean | undefined
   readonly fetcher: Fetcher
 }
 
-export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, t }: Props) {
+export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, onReviewTask, reviewRefresh, t }: Props) {
   const [links, setLinks] = useState<readonly ProjectTaskLink[]>()
   const [error, setError] = useState(false)
   const [reload, setReload] = useState(0)
@@ -29,7 +32,7 @@ export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, t
       if (!request.signal.aborted) setError(true)
     })
     return () => request.abort()
-  }, [fetcher, projectId, reload])
+  }, [fetcher, projectId, reload, reviewRefresh])
 
   useEffect(() => {
     focused.current?.focus()
@@ -59,6 +62,9 @@ export function ProjectTasksPanel({ projectId, targetTaskId, fetcher, showGpu, t
                 </p>
               ) : <p className={css.meta}>{t(link.state === 'missing'
                 ? 'projectTasks.sourceMissing' : 'projectTasks.sourceUnavailable')}</p>}
+              {link.task && onReviewTask && isReviewTaskId(link.task_id) && <div className={css.cardActions}>
+                <button type="button" className={css.btn} onClick={() => onReviewTask(link.task_id)}>{t('review.open')}</button>
+              </div>}
               {link.task && outputPath && <TaskOutput key={outputPath} fetcher={fetcher} outputPath={outputPath} t={t} />}
             </li>
           )

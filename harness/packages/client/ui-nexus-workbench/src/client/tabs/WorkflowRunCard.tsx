@@ -4,6 +4,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NexusWorkflowRunItem, NexusWorkflowRunStep } from '@nexus/dsh-host-nexus-bridge/shared'
 import { decideWorkflowApproval, fetchWorkflowRun, stopWorkflowRun, type Fetcher } from '../api.ts'
 import type { NexusWorkbenchKey } from '../locales.ts'
+import { isReviewRunStatus, isReviewTaskId, type OpenTaskReview } from '../task-review-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
 type Translate = PropsLocale<'nexus.workbench'>['t']
@@ -61,10 +62,11 @@ interface WorkflowRunCardProps {
   readonly run: NexusWorkflowRunItem
   readonly fetcher: Fetcher
   readonly t: Translate
+  readonly onReviewTask?: OpenTaskReview | undefined
   readonly onFinished: (run: NexusWorkflowRunItem) => void
 }
 
-export function WorkflowRunCard({ run, fetcher, t, onFinished }: WorkflowRunCardProps) {
+export function WorkflowRunCard({ run, fetcher, t, onReviewTask, onFinished }: WorkflowRunCardProps) {
   const [snapshot, setSnapshot] = useState<NexusWorkflowRunItem>()
   const [pollError, setPollError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -168,6 +170,7 @@ export function WorkflowRunCard({ run, fetcher, t, onFinished }: WorkflowRunCard
   else if (current.status === 'ok' && warnings > 0) state = { label: 'orch.wfCompletedWithWarning', tone: 'warn' }
 
   const title = current.name || run.name || current.workflow || run.workflow || runId
+  const reviewTaskId = current.task_context?.id ?? run.task_context?.id
   return (
     <article className={css.card} aria-label={title}>
       <div className={css.cardHeader}>
@@ -235,6 +238,13 @@ export function WorkflowRunCard({ run, fetcher, t, onFinished }: WorkflowRunCard
           <button type="button" className={css.btn} disabled={busy || stoppingRun}
             onClick={() => { void act('stop') }}>
             {t('orch.wfStopBtn')}
+          </button>
+        </div>
+      )}
+      {onReviewTask && reviewTaskId && isReviewTaskId(reviewTaskId) && isReviewRunStatus(current.status) && (
+        <div className={css.cardActions}>
+          <button type="button" className={css.btn} onClick={() => onReviewTask(reviewTaskId, runId)}>
+            {t('review.open')}
           </button>
         </div>
       )}

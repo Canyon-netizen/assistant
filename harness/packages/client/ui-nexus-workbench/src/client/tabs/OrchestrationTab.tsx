@@ -27,17 +27,19 @@ import {
   updatePermissionsPolicy,
   type Fetcher,
 } from '../api.ts'
+import type { OpenTaskReview } from '../task-review-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 import { isActiveWorkflowRun, WorkflowRunCard } from './WorkflowRunCard.tsx'
 
 export interface OrchestrationTabProps {
+  readonly onReviewTask?: OpenTaskReview | undefined
   readonly fetcher: Fetcher
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
 
 type OrchSubView = 'superagent' | 'permissions' | 'squads' | 'workflows'
 
-export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
+export function OrchestrationTab({ fetcher, onReviewTask, t }: OrchestrationTabProps) {
   const [sub, setSub] = useState<OrchSubView>('superagent')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -471,6 +473,7 @@ export function OrchestrationTab({ fetcher, t }: OrchestrationTabProps) {
               <div className={css.sectionHeading}>{t('orch.runsTitle')}</div>
               {visibleWorkflowRuns.map(run => (
                 <WorkflowRunCard key={run.run_id} run={run} fetcher={fetcher} t={t}
+                  onReviewTask={onReviewTask}
                   onFinished={updateWorkflowRun} />
               ))}
             </>

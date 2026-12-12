@@ -24,10 +24,13 @@ import {
 import { WorkbenchMarkdown } from '../WorkbenchMarkdown.tsx'
 import { TabLoadNotice } from '../TabLoadNotice.tsx'
 import { ResearchArtifactsPanel } from './ResearchArtifactsPanel.tsx'
+import type { OpenTaskReview } from '../task-review-api.ts'
 import css from '../NexusWorkbenchPage.module.css'
 
 export interface HomeTasksTabProps {
   readonly fetcher: Fetcher
+  readonly onReviewTask?: OpenTaskReview | undefined
+  readonly reviewRefresh?: number | undefined
   readonly onOpenProject?: (projectId: string, taskId: string) => void
   readonly t: PropsLocale<'nexus.workbench'>['t']
 }
@@ -37,7 +40,7 @@ function deadlineInputValue(date: Date): string {
   return Number.isFinite(localTime) ? new Date(localTime).toISOString().slice(0, 16) : ''
 }
 
-export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
+export function HomeTasksTab({ fetcher, onOpenProject, onReviewTask, reviewRefresh, t }: HomeTasksTabProps) {
   const [todos, setTodos] = useState<readonly NexusDailyTodoItem[]>([])
   const [recs, setRecs] = useState<readonly NexusDailyTodoRecommendation[]>([])
   const [briefing, setBriefing] = useState<string | null>(null)
@@ -84,7 +87,7 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
 
   useEffect(() => {
     void loadAll()
-  }, [loadAll])
+  }, [loadAll, reviewRefresh])
 
   const handleAddTodo = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
@@ -222,6 +225,8 @@ export function HomeTasksTab({ fetcher, onOpenProject, t }: HomeTasksTabProps) {
                   {project.title}
                 </button>
               ))}
+              {taskId && onReviewTask && <button type="button" className={css.btn}
+                onClick={() => onReviewTask(taskId)}>{t('review.open')}</button>}
               {editable && editingDeadline?.id !== taskId && <>
                 <button type="button" className={css.btn} disabled={todoUpdating}
                   aria-label={`${t('home.todoComplete')} ${item.title}`}
