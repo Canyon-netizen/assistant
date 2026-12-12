@@ -52,6 +52,7 @@ const ALLOWED_GET_EXACT = new Set([
   '/settings/export',
   '/llm/models/local',
   '/llm/ollama/status',
+  '/llm/pull/suggestions',
   '/llm/pulls',
   '/modelscope/status',
   '/modelscope/models',

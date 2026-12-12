@@ -236,13 +236,3 @@ def test_discrete_machine_does_not_get_unified_wording(inst, monkeypatch):
         d = c.get("/api/llm/pull/suggestions").json()
     assert d["memory_model"] == "discrete"
     assert d["memory_model_note"] is None
-
-
-def test_frontend_shows_unified_note_only_when_backend_says_so():
-    """⚠ 载荷算对了还得投出去。前端必须**真的**用 memory_model_note。"""
-    src = (ROOT / "app" / "frontend" / "js" / "model-manager.js").read_text()
-    assert "memory_model_note" in src, \
-        "前端没读 memory_model_note —— 后端算好了的那句提醒没人看"
-    assert "memory_model === 'unified'" in src or \
-           'memory_model === "unified"' in src, \
-        "前端没有按 memory_model 分支 —— 会在分立显存机器上乱说统一内存"

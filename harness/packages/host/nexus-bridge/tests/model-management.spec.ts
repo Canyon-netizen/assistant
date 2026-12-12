@@ -5,6 +5,7 @@ describe('model and skill management proxy', () => {
   it.each([
     ['GET', '/llm/models/local'],
     ['GET', '/llm/ollama/status'],
+    ['GET', '/llm/pull/suggestions'],
     ['GET', '/llm/pulls'],
     ['GET', '/modelscope/status'],
     ['GET', '/modelscope/models'],
@@ -23,6 +24,7 @@ describe('model and skill management proxy', () => {
 
   it.each([
     ['POST', '/cli-agents/status', 405],
+    ['POST', '/llm/pull/suggestions', 405],
     ['POST', '/cli-agents/run', 403],
     ['POST', '/llm/pulls/not-a-task/cancel', 403],
     ['GET', '/modelscope/install', 405],
