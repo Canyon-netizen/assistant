@@ -91,11 +91,18 @@ def test_rebuild_on_external_fts_clears_ghosts_and_rebuilds(tmp_path, monkeypatc
     pdf = papers_dir / "paper.pdf"
     _write_pdf(pdf, OLD_TOKEN)
     ghost_token = "orphaned_indigo"
+    pipeline.scan_and_index(str(papers_dir), str(db_path), embed=False)
     with closing(connect(str(db_path))) as conn:
         _assert_external(conn)
-        pipeline.index_pdf(conn, str(pdf), paper_id="p1", embed=False)
-        ghost_id = paper_schema.insert_chunk(conn, "p1", 100, ghost_token)
-        fts_insert_chunk(conn, ghost_id, ghost_token, "p1")
+        paper_id = conn.execute("SELECT id FROM papers").fetchone()[0]
+        conn.execute(
+            "UPDATE papers SET year=2020, venue='Fixture venue', "
+            "meta_json=json_set(meta_json, '$.catalog_tag', 'kept') WHERE id=?", (paper_id,),
+        )
+        author = conn.execute("INSERT INTO authors(name) VALUES ('Fixture author')").lastrowid
+        conn.execute("INSERT INTO paper_authors(paper_id, author_id) VALUES (?,?)", (paper_id, author))
+        ghost_id = paper_schema.insert_chunk(conn, paper_id, 100, ghost_token)
+        fts_insert_chunk(conn, ghost_id, ghost_token, paper_id)
         conn.commit()
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("DELETE FROM chunks WHERE id = ?", (ghost_id,))
@@ -112,14 +119,22 @@ def test_rebuild_on_external_fts_clears_ghosts_and_rebuilds(tmp_path, monkeypatc
         assert fts_indexed_ids(conn) == chunk_ids
         assert _match_count(conn, ghost_token) == 0
         assert _match_count(conn, OLD_TOKEN) >= 1
+        assert conn.execute(
+            "SELECT year, venue, json_extract(meta_json, '$.catalog_tag') FROM papers WHERE id=?", (paper_id,),
+        ).fetchone() == (2020, "Fixture venue", "kept")
+        assert conn.execute(
+            "SELECT author_id FROM paper_authors WHERE paper_id=?", (paper_id,),
+        ).fetchone() == (author,)
         assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] > 0
         conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
 
 
-def test_rebuild_on_regular_fts_still_works(tmp_path):
+def test_rebuild_on_regular_fts_still_works(tmp_path, monkeypatch):
     db_path = tmp_path / "regular.db"
-    papers_dir = tmp_path / "empty"
+    papers_dir = tmp_path / "papers"
     papers_dir.mkdir()
+    _write_pdf(papers_dir / "new.pdf", NEW_TOKEN)
+    monkeypatch.setattr(pipeline, "_embed", lambda texts: [[0.1] * 4 for _ in texts])
     with closing(connect(str(db_path))) as conn:
         conn.execute("DROP TABLE chunks_fts")
         conn.execute(
@@ -137,9 +152,41 @@ def test_rebuild_on_regular_fts_still_works(tmp_path):
 
     with closing(connect(str(db_path))) as conn:
         assert not fts_is_external(conn)
-        assert _chunk_ids(conn) == set()
-        assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 0
+        assert _match_count(conn, OLD_TOKEN) == 0
+        assert _match_count(conn, NEW_TOKEN) > 0
+        assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize("problem", ["empty", "corrupt", "scan"])
+def test_rebuild_failure_preserves_existing_search(tmp_path, monkeypatch, problem):
+    db = str(tmp_path / "library.db")
+    original = tmp_path / "original.pdf"
+    _write_pdf(original, OLD_TOKEN)
+    with closing(connect(db)) as conn:
+        pipeline.index_pdf(conn, str(original), paper_id="original", embed=False)
+        old_count = _match_count(conn, OLD_TOKEN)
+        assert old_count > 0
+
+    papers_dir = tmp_path / "replacement"
+    papers_dir.mkdir()
+    monkeypatch.setattr(pipeline, "_embed", lambda texts: [[0.1] * 4 for _ in texts])
+    if problem == "empty":
+        with pytest.raises(ValueError, match="没有 PDF"):
+            pipeline.rebuild(db, str(papers_dir))
+    else:
+        _write_pdf(papers_dir / "01-valid.pdf", NEW_TOKEN)
+        blocked = papers_dir / "02-blocked.pdf"
+        if problem == "corrupt":
+            blocked.write_bytes(b"invalid PDF")
+        else:
+            _write_pdf(blocked)
+        with pytest.raises(RuntimeError, match="02-blocked"):
+            pipeline.rebuild(db, str(papers_dir))
+
+    with closing(connect(db)) as conn:
+        assert _match_count(conn, OLD_TOKEN) == old_count
+        assert not _match_count(conn, NEW_TOKEN)
+        assert conn.execute("SELECT id FROM papers").fetchall() == [("original",)]
 
 
 def test_paper_schema_has_idx_embeddings_model_and_matches_schema_sql(tmp_path):

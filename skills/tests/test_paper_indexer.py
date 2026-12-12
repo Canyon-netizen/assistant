@@ -236,20 +236,19 @@ class TestEmbedding:
 # ────────────────────────── 库路径 ──────────────────────────
 
 class Test库路径:
-    def test_默认走core_paths而不是硬编码(self, tmp_path, monkeypatch):
-        """memory_store/papers.db 在 .app 里指向只读资源根，索引会静默写进 bundle。"""
+    def test_未指定论文库时使用应用数据根(self, tmp_path, monkeypatch):
         import core.paths as paths
-        seen = {}
-        real = paths.data_path
+
+        names = []
 
         def spy(name):
-            seen["name"] = name
-            return str(tmp_path / "spied.db")
+            names.append(name)
+            return tmp_path / "spied.db"
 
+        monkeypatch.delenv("PAPERS_DB", raising=False)
         monkeypatch.setattr(paths, "data_path", spy)
         run(pdf_paths="", use_embeddings=False)
-        assert seen.get("name") == "papers.db"
-        assert real is not spy        # 只验证没被永久替换
+        assert names == ["papers.db"]
 
 
 # ────────────────────────── 只读不许建表 ──────────────────────────

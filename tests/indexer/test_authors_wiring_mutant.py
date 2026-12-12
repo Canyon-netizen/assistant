@@ -26,14 +26,7 @@ GOOD = ["A. Researcher", "B. Scientist", "C. Engineer"]
 MUTATIONS = [
     (
         "authors_dropped_from_meta",
-        # ⚠ 2026-10-03 重指锚点：`index_pdf` 原来把 meta 字典**内联**在
-        #   `json.dumps({...})` 里，现在抽成了具名的 `meta` 变量（为了让
-        #   0 块那条分支能把 `index_state` 一起写进去）。锚点跟着代码形态走。
-        #   这条锚点失效时报的是「变异打空了」，不是「判据没牙齿」——
-        #   所以要改的是锚点，**判据一个字都不能动**。
-        [('            "abstract_source": abstract_source,\n'
-          '            "authors": authors}',
-          '            "abstract_source": abstract_source}')],
+        [('    if authors:\n        meta["authors"] = authors\n', "")],
         None,
     ),
     (

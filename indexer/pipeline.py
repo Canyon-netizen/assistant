@@ -13,6 +13,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -21,7 +22,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from db import connect  # noqa: E402
-from core.paths import data_path  # noqa: E402
+from core.pull_state import current_db_path  # noqa: E402
 from db.indexer.paper_schema import upsert_paper_meta_fts  # noqa: E402
 from db.fts_shape import fts_insert_chunk, fts_delete_paper, fts_is_external  # noqa: E402
 from indexer.chunker import chunk_by_section  # noqa: E402
@@ -139,12 +140,6 @@ def _vec_blob(vec: List[float], dtype: Optional[str] = None) -> bytes:
     return pack(vec, dtype)
 
 
-# ⚠ 2026-10-01 修：模块级入口（scan_and_index / rebuild / stats / CLI）
-# 的 db_path 默认值原来写死 `memory_store/papers.db`（cwd 相对），
-# 只改了底下的 index_pdf 是不够的 —— 那些出口照样读别的库。
-_DEFAULT_DB = str(data_path("papers.db"))
-
-
 class NoTextLayerError(RuntimeError):
     """PDF 抽不出任何正文（0 chunk）—— **这是一次失败，不是一次成功**。
 
@@ -242,10 +237,11 @@ def _author_list(fields: dict) -> List[str]:
 
 
 def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
-              embed: bool = True) -> Tuple[str, int]:
+              embed: bool = True, *, commit: bool = True) -> Tuple[str, int]:
     """单文件索引：解析 → 切块 → embedding → 入库。返回 (paper_id, chunk 数)。
 
     embed=False 时跳过 embedding，只建 FTS 全文索引。
+    commit=False 时由调用方管理事务，例如全库重建。
     用于「库里 0 个向量」的情况：那时每个 chunk 走一次
     ollama `/api/embeddings`（timeout=120）纯就是白跑，而 FTS 不需要向量，
     论文一根下去就能被搜到。
@@ -260,31 +256,21 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
      abstract_source, authors) = _parse_pdf(pdf_path)
     pid = paper_id or hashlib.sha256((title + text[:2000]).encode()).hexdigest()[:16]
     fingerprint = _file_fingerprint(pdf_path)
-    meta = {"index_hash": fingerprint,
-            "title_source": title_source,
-            "abstract_source": abstract_source,
-            "authors": authors}
+    stored = conn.execute("SELECT meta_json FROM papers WHERE id=?", (pid,)).fetchone()
+    try:
+        meta = json.loads(stored[0]) if stored and stored[0] else {}
+    except (TypeError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    for key in ("index_state", "indexed_at", "embedded", "embed_model",
+                "vector_lost_at", "vector_lost_n", "vector_lost_how"):
+        meta.pop(key, None)
+    meta.update(index_hash=fingerprint, title_source=title_source, abstract_source=abstract_source)
+    if authors:
+        meta["authors"] = authors
 
-    # ⚠⚠⚠ 2026-10-07 实测 + 修：**必须数在下一行 INSERT OR REPLACE 之前。**
-    #
-    #   schema 里 `chunks.paper_id REFERENCES papers(id) ON DELETE CASCADE`
-    #   ⇒ `INSERT OR REPLACE INTO papers` 会**先删旧行再插新行**，
-    #   那一下就已经把这篇的全部 chunks 连带向量清空了。
-    #   （我第一版把计数放在 `:297` 那行 `DELETE FROM chunks` 之前，
-    #     实测 `掉的向量` 恒为 0 —— 账已经在更早的地方被抹掉了。）
-    #
-    #   而 `embeddings.chunk_id REFERENCES chunks(id) ON DELETE CASCADE`
-    #   ⇒ 向量随之消失；`vecs is None`（后端没起 / `--no-embed`）时**不补回**。
-    #
-    #   实测（临时库 + 生产同款 `db.connect()`，实测 `PRAGMA foreign_keys=1`）：
-    #       重切前 chunks=3 embeddings=3 → 重切后 chunks=5 embeddings=0
-    #   真实库代价：一轮带 `--no-embed` 的抓取让「更新 35 篇」那批
-    #   向量**净减 2329 条**，而日志只有一行「降级为纯全文索引」。
-    #
-    #   ⚠ **不能改成「embedding 不可用就别重切」** —— 那会留着指向
-    #   **上一个版本文件**的正文块，检索命中的是已不存在的内容
-    #   （`:270-274` 的注释正是为此）。该删的还是要删；
-    #   要做的是**把丢了多少说破**，并留下可统计的痕迹。
+    # 切块前记住这篇原有的向量数量，用于报告重新索引时的降级。
     掉的向量 = 0
     try:
         掉的向量 = int(conn.execute(
@@ -293,20 +279,13 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
     except sqlite3.Error:
         掉的向量 = 0
 
-    # ⚠⚠ external content 形状下，`INSERT OR REPLACE INTO papers` 会因
-    # `PRAGMA foreign_keys = ON` 先级联删掉该 pid 的 `chunks`；若等到后面才调
-    # `fts_delete_paper(conn, pid)`，它查 `chunks` 会得到空集，留下 `chunks_fts` 幽灵行。
-    # 因此必须在 `papers` 写操作（可能触发级联删除）之前先清 FTS 索引。
-    fts_delete_paper(conn, pid)
-
-    # papers 表**一直有** abstract 列，但这里的 INSERT 从来没带上过 ——
-    # arXiv 之外的论文摘要恒为空。正文段落冒充摘要的必须标出来
-    # （沿用 paper_summarizer 的来源标记：section / body_para / none）。
-    # authors 同样：抽到了就一直没落地，消费端读的一直是空（见 _author_list）。
+    # 更新解析出的字段，保留已维护的年份、刊会、来源以及作者关联。
     conn.execute(
-        "INSERT OR REPLACE INTO papers "
+        "INSERT INTO papers "
         "(id, title, abstract, pdf_path, source, meta_json) "
-        "VALUES (?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(id) DO UPDATE SET title=excluded.title, "
+        "abstract=excluded.abstract, pdf_path=excluded.pdf_path",
         (pid, title, abstract, pdf_path, "manual", "{}"))
     # 标题/摘要进检索的第三条腿（`papers_fts`）。原来只有全量重建写那张表，
     # 于是**新导入的论文标题/摘要一个字都进不了索引** —— 与「重建后新的
@@ -342,7 +321,8 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
         meta["index_state"] = "no_text_layer"
         conn.execute("UPDATE papers SET meta_json=? WHERE id=?",
                      (json.dumps(meta), pid))
-        conn.commit()
+        if commit:
+            conn.commit()
         raise NoTextLayerError(pdf_path, len(text or ""))
 
     conn.execute("UPDATE papers SET meta_json=? WHERE id=?",
@@ -409,7 +389,8 @@ def index_pdf(conn, pdf_path: str, paper_id: Optional[str] = None,
         #   对齐后那条查询从「全扫索引」变成「索引查找」：0.392 → 0.020 s）。
         #   ⚠ 中文按字分段后才能被 FTS 命中 —— 分段在助手内部做（口径只有一处）。
         fts_insert_chunk(conn, cid, ctext, pid)
-    conn.commit()
+    if commit:
+        conn.commit()
     return pid, len(chunks)
 
 
@@ -427,9 +408,9 @@ def _pair_id(pdf_path: str) -> str:
     return hashlib.sha256(pdf_path.encode()).hexdigest()[:16]
 
 
-def scan_and_index(papers_dir: str = "workspace/papers", db_path: str = _DEFAULT_DB,
+def scan_and_index(papers_dir: str = "workspace/papers", db_path: Optional[str] = None,
                    embed: bool = True):
-    conn = connect(db_path)
+    conn = connect(current_db_path() if db_path is None else db_path)
     n_new, n_skip, n_err = 0, 0, 0
     for pdf in sorted(Path(papers_dir).rglob("*.pdf")):
         s = str(pdf)
@@ -449,29 +430,36 @@ def scan_and_index(papers_dir: str = "workspace/papers", db_path: str = _DEFAULT
     print("完成：新增/更新 %d · 跳过 %d · 失败 %d" % (n_new, n_skip, n_err))
 
 
-def rebuild(db_path: str = _DEFAULT_DB, papers_dir: str = "workspace/papers"):
-    """全量重建：清空 chunks/embeddings/fts 后重索引（papers 元数据保留）。"""
-    conn = connect(db_path)
-    try:
+def rebuild(db_path: Optional[str] = None, papers_dir: str = "workspace/papers"):
+    """在同一事务中重建正文索引，失败时保留原索引。"""
+    pdfs = sorted(pdf for pdf in Path(papers_dir).rglob("*.pdf") if pdf.is_file())
+    if not pdfs:
+        raise ValueError(f"重建目录 {papers_dir} 中没有 PDF")
+
+    db_path = str(Path(current_db_path()).absolute()) if db_path is None else db_path
+    total_chunks = 0
+    with closing(connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         if fts_is_external(conn):
-            # external content 形状下直接 DELETE 会回内容表扫描，内容缺失/不同步时
-            # 既清不掉幽灵行也可能报 malformed；必须先发 FTS5 `delete-all` 命令清空倒排索引，
-            # 再删 embeddings / chunks。
+            # 外部内容 FTS 必须在删除正文前清空倒排索引。
             fts_tbl = "chunks_fts"
             conn.execute("INSERT INTO %s(%s) VALUES('delete-all')" % (fts_tbl, fts_tbl))
         else:
             conn.execute("DELETE FROM chunks_fts")
         conn.execute("DELETE FROM embeddings")
         conn.execute("DELETE FROM chunks")
-        conn.commit()
-    finally:
-        conn.close()
-    print("已清空索引，开始重建...")
-    scan_and_index(papers_dir, db_path)
+        for pdf in pdfs:
+            path = str(pdf)
+            try:
+                _, chunks = index_pdf(conn, path, paper_id=_pair_id(path), commit=False)
+            except Exception as exc:
+                raise RuntimeError(f"无法重建 {pdf.name}：{exc}") from exc
+            total_chunks += chunks
+    print(f"重建完成：{len(pdfs)} 篇论文 · {total_chunks} 个正文块")
 
 
-def stats(db_path: str = _DEFAULT_DB):
-    conn = connect(db_path)
+def stats(db_path: Optional[str] = None):
+    conn = connect(current_db_path() if db_path is None else db_path)
     for t in ("papers", "chunks", "embeddings"):
         n = conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
         print("%s: %d" % (t, n))
@@ -501,15 +489,20 @@ def main():
     ap.add_argument("--file", metavar="PDF")
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--stats", action="store_true")
-    ap.add_argument("--db", default=_DEFAULT_DB)
+    ap.add_argument("--db", help="论文库路径，默认使用 PAPERS_DB 或数据根下的 papers.db")
     args = ap.parse_args()
+    db_path = current_db_path() if args.db is None else args.db
 
     if args.stats:
-        stats(args.db)
+        stats(db_path)
     elif args.rebuild:
-        rebuild(args.db)
+        try:
+            rebuild(db_path)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            print(f"重建索引失败：{exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.file:
-        conn = connect(args.db)
+        conn = connect(db_path)
         try:
             pid, n = index_pdf(conn, args.file)
         except NoTextLayerError as e:
@@ -518,7 +511,7 @@ def main():
             sys.exit(1)
         print("已索引 %s → %d chunks (id=%s)" % (args.file, n, pid))
     elif args.scan is not None:
-        scan_and_index(args.scan, args.db)
+        scan_and_index(args.scan, db_path)
     else:
         ap.print_help()
 
