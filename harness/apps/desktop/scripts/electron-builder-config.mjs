@@ -169,7 +169,11 @@ export function createElectronBuilderConfig(
     ],
     asarUnpack: unpack,
     extraResources: [
-      { from: buildPaths.runtime, to: 'runtime' },
+      {
+        from: buildPaths.runtime,
+        to: 'runtime',
+        filter: ['**/*', '!primary-runtime/dependencies/python/**/__pycache__{,/**}'],
+      },
       ...(env.NEXUS_BACKEND_BUNDLE_DIR?.trim() ? [{ from: env.NEXUS_BACKEND_BUNDLE_DIR.trim(), to: 'nexus-backend' }] : []),
       { from: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)), to: 'icon.png' },
       // Windows tray bitmaps; macOS keeps the Dock and ships no menu bar icon.

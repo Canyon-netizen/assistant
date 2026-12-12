@@ -17,7 +17,8 @@ import { sharedTextureAddonNames } from '../scripts/verify-shared-texture.mjs'
 
 const require = createRequire(import.meta.url)
 // The locked builder exports these packaging operations without declarations.
-const { getNodeModuleFileMatcher } = require('app-builder-lib/out/fileMatcher.js') as {
+const { copyFiles, getNodeModuleFileMatcher } = require('app-builder-lib/out/fileMatcher.js') as {
+  copyFiles: (matchers: FileMatcher[] | null, transformer: null, useHardLinks: boolean) => Promise<void>
   getNodeModuleFileMatcher: (app: string, destination: string, expand: (value: string) => string,
     options: PlatformSpecificBuildOptions, packager: Packager) => FileMatcher
 }
@@ -27,6 +28,33 @@ const { computeNodeModuleFileSets } = require('app-builder-lib/out/util/appFileC
 const { AsarPackager } = require('app-builder-lib/out/asar/asarUtil.js') as {
   AsarPackager: new (packager: object, configuration: object) => { pack(files: ResolvedFileSet[]): Promise<void> }
 }
+
+it('copies the staged Office Python sources and omits interpreter caches from Desktop resources', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-office-python-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const staging = join(root, 'staging')
+  const resources = join(root, 'resources')
+  const python = 'primary-runtime/dependencies/python'
+  const cache = `${python}/lib/python3.12/__pycache__`
+  const bytecode = `${cache}/os.cpython-312.pyc`
+  const shipped = [`${python}/lib/python3.12/os.py`, `${python}/bin/python3.12`, 'primary-runtime/runtime.json', 'cli/command-manager.js']
+  for (const path of [...shipped, bytecode]) {
+    const file = join(staging, path)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, path)
+  }
+  const config = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: 'com.example.office-resources', DSH_DESKTOP_UNSIGNED: '1' }, 'darwin', 'arm64')
+  const [runtime] = config.extraResources
+  expect(runtime?.to).toBe('runtime')
+  const matchers = getFileMatchers({ extraResources: [{ ...runtime, from: staging }] }, 'extraResources', resources, {
+    defaultSrc: root, globalOutDir: join(root, 'artifacts'), customBuildOptions: {}, macroExpander: value => value,
+  })
+  await copyFiles(matchers, null, false)
+  const packaged = join(resources, 'runtime')
+  for (const path of shipped) expect(await readFile(join(packaged, path), 'utf8')).toBe(path)
+  await expect(lstat(join(packaged, cache))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(join(staging, bytecode), 'utf8')).toBe(bytecode)
+})
 
 it.each([
   ['darwin', 'arm64'], ['darwin', 'x64'], ['win32', 'x64'],
