@@ -41,13 +41,6 @@
       "kind": "env-dependent",
       "requires": "real_library",
       "since": "2026-10-23"
-    },
-    "tests/e1/test_paper_scope_qa.py::test_作用域内应给满top_k段_否则少了一段": {
-      "reason": "作用域内 top_k=4 只给 3 段 —— ⚠ **不是去重**（作用域早就不按论文去重，app/backend/chat.py:2197-2198）。真因：结构选段配额 opening_budget=min(3,…) （indexer/overview_evidence.py:95）用完，第 4 个位子靠检索腿补，而本机嵌入后端不可达 ⇒ 检索腿 0 命中。⚖ **实测有嵌入后端时本条是绿的**（monkeypatch _embed_query ⇒ 4 段）⇒ ⇒ 环境依赖，不是产品缺陷",
-      "debt": "D47",
-      "kind": "env-dependent",
-      "requires": "real_library",
-      "since": "2026-10-23"
     }
   }
 }

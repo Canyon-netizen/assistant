@@ -108,6 +108,39 @@ def test_embedding_unavailable_still_reads_local_structure(library,monkeypatch):
     assert status['semantic']['state']=='unavailable'
 
 
+@pytest.mark.parametrize("section,role", [
+    ("1. Introduction", "opening"),
+    ("6. Conclusion", "conclusion"),
+])
+def test_overview_fills_remaining_slot_from_local_structure(library, monkeypatch, section, role):
+    from contextlib import closing
+
+    from app.backend import chat
+
+    db, ids = library
+    with closing(sqlite3.connect(db)) as conn, conn:
+        extra = conn.execute(
+            "INSERT INTO chunks(paper_id,seq,section,text) VALUES ('target',50,?,?)",
+            (section, "The paper describes a stable research design and supporting evidence. " * 4),
+        ).lastrowid
+    monkeypatch.setattr(PaperRetriever, "_embed_query", lambda *args, **kwargs: None)
+
+    sources, status = chat.retrieve_sources_detailed("这篇的核心贡献是什么", 4, "target")
+
+    assert [source["chunk_id"] for source in sources] == [
+        ids["abstract"], ids["contribution"], ids["continuation"], extra,
+    ]
+    assert sources[-1]["overview_role"] == role
+    assert sources[-1]["match"] == "structure"
+    assert sources[-1]["score"] is None
+    assert status["semantic"]["state"] == "unavailable"
+
+    filtered, _ = chat.retrieve_sources_detailed(
+        "这篇的核心贡献是什么", 4, "target", exclude_chunks=[extra],
+    )
+    assert len(filtered) == 3
+
+
 def test_limitations_window_is_literal_and_within_budget(library):
     from app.backend import chat
     db,ids=library
