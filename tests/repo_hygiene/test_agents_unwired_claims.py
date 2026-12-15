@@ -53,8 +53,11 @@ CLAUDE_MD = ROOT / "CLAUDE.md"
 
 EXCLUDE_PARTS = {
     ".venv", "venv", ".runtime", ".cache", ".git", "node_modules",
-    "dist", "build", "__pycache__", "memory_store", "tests", "harness",
+    "dist", "build", "__pycache__", "memory_store", "tests",
 }
+
+#: 仅排除仓库顶层独立子树 `harness/`，保留 `core/harness/`、`benchmarks/harness/` 等 Python 子包。
+EXCLUDE_ROOT_DIRS = {"harness"}
 
 #: Python 内置符号名与通用入口名 `main` 极易与无关代码撞名
 #: （如 `core/execution/adapter.py` 的内置 `InterruptedError` 撞上 `agents/interrupt.py`，
@@ -160,11 +163,19 @@ DOC_MARKER = "上面这些 ✅ 说的是「模块写完了」，不等于「产�
 def _iter_production_py() -> list[Path]:
     out: list[Path] = []
     for dirpath, dirnames, filenames in __import__("os").walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_PARTS]
+        base = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in EXCLUDE_PARTS
+            and not (base == ROOT and d in EXCLUDE_ROOT_DIRS)
+        ]
         for fn in filenames:
             if fn.endswith(".py"):
-                p = Path(dirpath) / fn
-                if not any(x in EXCLUDE_PARTS for x in p.parts):
+                p = base / fn
+                rel_parts = p.relative_to(ROOT).parts
+                if rel_parts and rel_parts[0] in EXCLUDE_ROOT_DIRS:
+                    continue
+                if not any(x in EXCLUDE_PARTS for x in rel_parts):
                     out.append(p)
     return out
 

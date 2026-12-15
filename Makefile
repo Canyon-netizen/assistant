@@ -136,6 +136,7 @@ test-frontend:
 	  echo "❌ 找不到 node（$(PY) tests/nodeenv.py 返回：$$NODE_BIN）⇒ 前端测试根本没跑"; \
 	  exit 1; \
 	fi; \
+	export PATH="$$(dirname "$$NODE_BIN"):$$PATH"; \
 	PNPM_MJS="$$(ls "$(HOME)"/Library/pnpm/package-manager-store/v11/links/@pnpm/exe/*/*/node_modules/@pnpm/exe/dist/pnpm.mjs 2>/dev/null | head -1)"; \
 	export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; \
 	cd harness && \
@@ -147,12 +148,12 @@ test-frontend:
 	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
 	  "$$NODE_BIN" "$$PNPM_MJS" run typecheck; \
 	else \
-	  PATH="$$(dirname "$$NODE_BIN"):$$PATH" pnpm exec vitest run \
+	  pnpm exec vitest run \
 	    packages/host/nexus-bridge/tests \
 	    packages/client/ui-nexus-workbench/tests \
 	    packages/llm/llm-cli/tests/llm-cli.spec.ts \
 	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
-	  PATH="$$(dirname "$$NODE_BIN"):$$PATH" pnpm run typecheck; \
+	  pnpm run typecheck; \
 	fi
 
 # 单目录跑（调试用）

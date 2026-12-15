@@ -82,16 +82,15 @@ LIST_FILE = ROOT / "tests" / "TEST_DIRS.txt"
 #: ⇒ ⇒ 那种目录既不会被登记，也不会被判红 ⇒ ⇒ **又是假绿**。
 _PY_PREFIXES = ("test_", "D-")
 
-#: 不扫的树（**构建产物 / 缓存 / 依赖 / 独立 harness 子树**）。
+#: 不扫的树（**构建产物 / 缓存 / 依赖**）。
 #:
 #: ⚖ `dist/` **是被跟踪的** ⇒ ⇒ 必须**显式**排除
 #: ⇒ ⇒ 否则产物里的文件会被当判据来源。
-#: ⚖ `harness/` 有独立前端/TS 与平台专用套件，已在 `scripts/gen_test_dirs.py:138` 排除，
-#:   此处保持与生成器一致的边界。
+#: ⚖ 顶层独立子树 `harness/` 在 `_candidate_files()` 中按首段路径单独排除，
+#:   避免按任意路径段误伤 `core/harness/`、`benchmarks/harness/` 等 Python 子包。
 _SKIP_DIRS = frozenset({
     ".git", "dist", "build", ".runtime", ".cache", ".venv", "venv",
     "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-    "harness",
 })
 
 #: 「这个目录收得起几条判据」的量法（真跑 pytest ⇒ 经验，不是启发式）。
@@ -132,6 +131,8 @@ def _candidate_files() -> Dict[str, List[str]]:
         if p.suffix != ".py":
             continue
         if not p.name.startswith(_PY_PREFIXES):
+            continue
+        if p.parts and p.parts[0] == "harness":
             continue
         if any(part in _SKIP_DIRS for part in p.parts):
             continue

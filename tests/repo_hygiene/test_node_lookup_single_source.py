@@ -66,9 +66,9 @@ SELF = "tests/repo_hygiene/test_node_lookup_single_source.py"
 #: ⚖ 要扫的文本文件（`.py` 走 AST；其余走文本扫描）
 _TEXT_SUFFIXES = (".py",)
 
-#: ⚠ 不许扫的目录（虚拟环境 / 依赖 / 构建产物 / 独立上游 harness 子树）
+#: ⚠ 不许扫的目录（虚拟环境 / 依赖 / 构建产物）
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache",
-              "dist", "build", ".mypy_cache", ".ruff_cache", ".runtime", "harness"}
+              "dist", "build", ".mypy_cache", ".ruff_cache", ".runtime"}
 
 #: ⚖ 文本扫描用的词边界（`nodeenv.py` 这种**不是** node）
 _WORD = r"(?<![\w./-])node(?![\w./-])"
@@ -164,6 +164,9 @@ def _repo_files() -> list:
     out = []
     for rel in p.stdout.decode("utf-8").split("\0"):
         if not rel:
+            continue
+        # 仅排除仓库顶层独立子树 `harness/`，避免误伤 `core/harness/`、`benchmarks/harness/`
+        if rel.startswith("harness/"):
             continue
         if any(part in _SKIP_DIRS for part in rel.split("/")):
             continue
