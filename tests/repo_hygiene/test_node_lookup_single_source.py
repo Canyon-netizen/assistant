@@ -165,6 +165,9 @@ def _repo_files() -> list:
     for rel in p.stdout.decode("utf-8").split("\0"):
         if not rel:
             continue
+        # 仅排除仓库顶层独立子树 `harness/`，避免误伤 `core/harness/`、`benchmarks/harness/`
+        if rel.startswith("harness/"):
+            continue
         if any(part in _SKIP_DIRS for part in rel.split("/")):
             continue
         f = _ROOT / rel

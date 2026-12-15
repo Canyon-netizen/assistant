@@ -43,6 +43,7 @@ Interrupt / Timeout / CostEstimator，只有 Retry 真的被 `workflow_editor/re
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from pathlib import Path
 
@@ -54,6 +55,15 @@ EXCLUDE_PARTS = {
     ".venv", "venv", ".runtime", ".cache", ".git", "node_modules",
     "dist", "build", "__pycache__", "memory_store", "tests",
 }
+
+#: 仅排除仓库顶层独立子树 `harness/`，保留 `core/harness/`、`benchmarks/harness/` 等 Python 子包。
+EXCLUDE_ROOT_DIRS = {"harness"}
+
+#: Python 内置符号名与通用入口名 `main` 极易与无关代码撞名
+#: （如 `core/execution/adapter.py` 的内置 `InterruptedError` 撞上 `agents/interrupt.py`，
+#: 以及各处局部/外部 `main` 撞上 `agents/fact_checker_fuzzy.py`）。
+#: 命中这类符号时，必须核实引用文件确实 import 了目标模块才算数。
+_AMBIGUOUS_SYMBOLS = frozenset(dir(builtins)) | {"main"}
 
 # ── 实测得到的集合（2026-10-03 重测）────────────────────────────
 # A 类：零引用，连包 __init__.py 的再导出都没有
@@ -153,11 +163,19 @@ DOC_MARKER = "上面这些 ✅ 说的是「模块写完了」，不等于「产�
 def _iter_production_py() -> list[Path]:
     out: list[Path] = []
     for dirpath, dirnames, filenames in __import__("os").walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_PARTS]
+        base = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in EXCLUDE_PARTS
+            and not (base == ROOT and d in EXCLUDE_ROOT_DIRS)
+        ]
         for fn in filenames:
             if fn.endswith(".py"):
-                p = Path(dirpath) / fn
-                if not any(x in EXCLUDE_PARTS for x in p.parts):
+                p = base / fn
+                rel_parts = p.relative_to(ROOT).parts
+                if rel_parts and rel_parts[0] in EXCLUDE_ROOT_DIRS:
+                    continue
+                if not any(x in EXCLUDE_PARTS for x in rel_parts):
                     out.append(p)
     return out
 
@@ -344,6 +362,10 @@ def _measure() -> tuple[set[str], set[str]]:
                     continue
                 if sym not in names:
                     continue
+                if sym in _AMBIGUOUS_SYMBOLS and not _imports_module(p, f):
+                    # Python 内置符号（如 InterruptedError）或通用入口名 `main`
+                    # 只有在该文件真正导入了目标模块时才算真实引用，避免跨模块/内置撞名。
+                    continue
                 if p.name == "__init__.py":
                     # ⚠⚠⚠ 2026-10-07 补一刀：**符号名撞上不算再导出。**
                     #
@@ -526,3 +548,53 @@ def test_判定不许退化成什么都不算引用(tmp_path):
         "把「扣本地定义」关掉后，agents/retry.py 仍然判成零引用 —— "
         "要么这个负控没生效（`_measure` 用了别的路径），"
         "要么判定退化成了「什么都不算引用」")
+
+
+def test_内置名与main撞名不误判且真实导入能检出(tmp_path):
+    """负控：内置符号 / 局部或他处 `main` 不应触发误报，但真实导入目标模块必须检出。"""
+    collision_fixture = tmp_path / "collision_only.py"
+    collision_fixture.write_text(
+        "from core.nightly_paper_ingest import main\n\n"
+        "def run() -> None:\n"
+        "    main = []\n"
+        "    try:\n"
+        "        raise InterruptedError('builtin only')\n"
+        "    except InterruptedError:\n"
+        "        _ = main\n",
+        encoding="utf-8",
+    )
+    real_interrupt_fixture = tmp_path / "real_interrupt_user.py"
+    real_interrupt_fixture.write_text(
+        "from agents.interrupt import InterruptedError\n\n"
+        "def fail() -> None:\n"
+        "    raise InterruptedError('from agents.interrupt')\n",
+        encoding="utf-8",
+    )
+    real_fuzzy_fixture = tmp_path / "real_fuzzy_user.py"
+    real_fuzzy_fixture.write_text(
+        "from agents.fact_checker_fuzzy import main\n\n"
+        "def run() -> None:\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+
+    orig_iter = _iter_production_py
+    try:
+        globals()["_iter_production_py"] = lambda: [*orig_iter(), collision_fixture]
+        zero_collision, _ = _measure()
+        assert "agents/interrupt.py" in zero_collision
+        assert "agents/fact_checker_fuzzy.py" in zero_collision
+
+        globals()["_iter_production_py"] = lambda: [*orig_iter(), real_interrupt_fixture]
+        zero_real_int, _ = _measure()
+        assert "agents/interrupt.py" not in zero_real_int, (
+            "真实导入 agents.interrupt.InterruptedError 后未被检出"
+        )
+
+        globals()["_iter_production_py"] = lambda: [*orig_iter(), real_fuzzy_fixture]
+        zero_real_fuzzy, _ = _measure()
+        assert "agents/fact_checker_fuzzy.py" not in zero_real_fuzzy, (
+            "真实导入 agents.fact_checker_fuzzy.main 后未被检出"
+        )
+    finally:
+        globals()["_iter_production_py"] = orig_iter

@@ -131,16 +131,22 @@ test-report:
 #   跟「判据红」长得一样 ⇒ ⇒ 两种失败分不开。
 #   现在改成先问那份规则要 node 的路径 ⇒ 找不到就**明确说「根本没跑」**并 exit 1。
 test-frontend:
-	@PNPM_MJS="$$(ls "$(HOME)"/Library/pnpm/package-manager-store/v11/links/@pnpm/exe/*/*/node_modules/@pnpm/exe/dist/pnpm.mjs 2>/dev/null | head -1)"; \
+	@NODE_BIN="$$($(PY) tests/nodeenv.py | head -n 1)"; \
+	if [ ! -x "$$NODE_BIN" ]; then \
+	  echo "❌ 找不到 node（$(PY) tests/nodeenv.py 返回：$$NODE_BIN）⇒ 前端测试根本没跑"; \
+	  exit 1; \
+	fi; \
+	export PATH="$$(dirname "$$NODE_BIN"):$$PATH"; \
+	PNPM_MJS="$$(ls "$(HOME)"/Library/pnpm/package-manager-store/v11/links/@pnpm/exe/*/*/node_modules/@pnpm/exe/dist/pnpm.mjs 2>/dev/null | head -1)"; \
 	export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; \
 	cd harness && \
 	if [ -n "$$PNPM_MJS" ] && [ -f "$$PNPM_MJS" ]; then \
-	  node "$$PNPM_MJS" exec vitest run \
+	  "$$NODE_BIN" "$$PNPM_MJS" exec vitest run \
 	    packages/host/nexus-bridge/tests \
 	    packages/client/ui-nexus-workbench/tests \
 	    packages/llm/llm-cli/tests/llm-cli.spec.ts \
 	    packages/client/ui-brand-nexus/tests/nexus-brand.client.spec.tsx && \
-	  node "$$PNPM_MJS" run typecheck; \
+	  "$$NODE_BIN" "$$PNPM_MJS" run typecheck; \
 	else \
 	  pnpm exec vitest run \
 	    packages/host/nexus-bridge/tests \

@@ -349,4 +349,4 @@ pip install pillow
 ---
 
 *生成于：2026-09-19*
-*对应代码：[app/app.py](./app.py) + [app/backend/server.py](./backend/server.py) + [app/frontend/index.html](./frontend/index.html)*
+*对应代码：[app/app.py](./app.py) + [app/backend/server.py](./backend/server.py) + [harness/](../harness/)（Nexus 工作台前端）*

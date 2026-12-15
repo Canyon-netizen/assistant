@@ -86,6 +86,8 @@ _PY_PREFIXES = ("test_", "D-")
 #:
 #: ⚖ `dist/` **是被跟踪的** ⇒ ⇒ 必须**显式**排除
 #: ⇒ ⇒ 否则产物里的文件会被当判据来源。
+#: ⚖ 顶层独立子树 `harness/` 在 `_candidate_files()` 中按首段路径单独排除，
+#:   避免按任意路径段误伤 `core/harness/`、`benchmarks/harness/` 等 Python 子包。
 _SKIP_DIRS = frozenset({
     ".git", "dist", "build", ".runtime", ".cache", ".venv", "venv",
     "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
@@ -129,6 +131,8 @@ def _candidate_files() -> Dict[str, List[str]]:
         if p.suffix != ".py":
             continue
         if not p.name.startswith(_PY_PREFIXES):
+            continue
+        if p.parts and p.parts[0] == "harness":
             continue
         if any(part in _SKIP_DIRS for part in p.parts):
             continue

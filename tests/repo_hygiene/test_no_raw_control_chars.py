@@ -56,6 +56,9 @@ SKIP_DIRS = {
     "plans",
 }
 
+#: 仅排除仓库顶层的独立子树，不按任意路径段误伤 `core/harness/`、`benchmarks/harness/` 等 Python 子包。
+SKIP_ROOT_DIRS = {"harness"}
+
 #: 只查源码/文档类扩展名。跑二进制测试数据不在本守卫职责内。
 SCAN_SUFFIX = {
     ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
@@ -91,11 +94,15 @@ def _iter_source_files():
     """
     out = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
-        # 剪枝：任何一层命中 SKIP_DIRS 就不再下潜。
-        # 语义与旧写法的 `any(part in SKIP_DIRS for part in rel.parts)`
-        # 完全相同 —— 旧写法判的是「任一祖先」，这里判的是「每层目录名」。
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        # 剪枝：任何一层命中 SKIP_DIRS 就不再下潜；
+        # 顶层目录（base == ROOT）额外排除 SKIP_ROOT_DIRS（如独立子树 `harness/`），
+        # 避免误伤 `core/harness/`、`benchmarks/harness/` 等 Python 子包。
         base = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in SKIP_DIRS
+            and not (base == ROOT and d in SKIP_ROOT_DIRS)
+        ]
         for fn in filenames:
             p = base / fn
             if p.suffix.lower() not in SCAN_SUFFIX:
@@ -149,8 +156,8 @@ def test_至少真的扫到了东西_别让这条守卫因为路径写错而恒�
     """
     n = sum(1 for _ in _iter_source_files())
     assert n > 100, "只扫到 %d 个文件 —— 路径或后缀过滤写错了，这条守卫恒绿" % n
-    assert (ROOT / "app" / "frontend" / "js" / "chat.js").is_file(), (
-        "连 chat.js 都扫不到 —— ROOT 算错了")
+    assert (ROOT / "app" / "backend" / "chat.py").is_file(), (
+        "连 app/backend/chat.py 都扫不到 —— ROOT 算错了")
 
 
 def test_本守卫能抓到裸NUL_不是恒绿():
@@ -196,6 +203,8 @@ def _scan_unpruned(root: Path):
         if not p.is_file():
             continue
         rel = p.relative_to(root)
+        if rel.parts and rel.parts[0] in SKIP_ROOT_DIRS:
+            continue
         if any(part in SKIP_DIRS for part in rel.parts):
             continue
         if p.suffix.lower() not in SCAN_SUFFIX:
@@ -220,6 +229,11 @@ def test_剪枝只省白走_不改变产出集合(tmp_path, monkeypatch):
     (root / "app").mkdir(parents=True)
     (root / "app" / "a.js").write_bytes(b"var a=1;\n")
     (root / "top.py").write_bytes(b"x = 1\n")
+    # 顶层 `harness/` 应被剪掉，但嵌套的 `core/harness/` 必须保留扫描
+    (root / "harness").mkdir()
+    (root / "harness" / "ignored.ts").write_bytes(b"\x00\n")
+    (root / "core" / "harness").mkdir(parents=True)
+    (root / "core" / "harness" / "kept.py").write_bytes(b"y = 2\n")
     # 顶层 SKIP_DIRS（应被剪掉，且**不该**被扫）
     (root / ".runtime").mkdir()
     (root / ".runtime" / "junk.js").write_bytes(b"\x00\n")
@@ -243,7 +257,11 @@ def test_剪枝只省白走_不改变产出集合(tmp_path, monkeypatch):
         % (sorted(set(got) - _scan_unpruned(root)),
            sorted(_scan_unpruned(root) - set(got))))
     # 负控：合成树里必须真的扫到了东西，否则上面那条比较是空集相等
-    assert set(got) == {Path("app/a.js"), Path("top.py")}, sorted(got)
+    assert set(got) == {
+        Path("app/a.js"),
+        Path("core/harness/kept.py"),
+        Path("top.py"),
+    }, sorted(got)
 
 
 def test_剪枝版的产出不为空_否则上面那条比较是空集相等(tmp_path, monkeypatch):
