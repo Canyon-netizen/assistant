@@ -129,7 +129,7 @@ pynput>=1.7
 #   2026-10-22 实测：在此之前本仓**没有那份清单** ⇒ 判据能不能跑由机器碰巧装了什么决定。
 
 # Windows Service（bridge/windows_service.py）
-pywin32>=306; sys_platform == "win32"
+pywin32>=312; sys_platform == "win32"
 
 # 飞书免公网 IP WebSocket 长连接（app/backend/im_bot_gateway.py）
 lark-oapi>=1.2.0
