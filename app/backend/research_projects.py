@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
@@ -667,7 +667,7 @@ def suggest_fork(source_pid: str, body: dict | None = None) -> dict:
     except _ForkModelBusy:
         return dict(suggestion=_heuristic_fork(context), mode='heuristic', provider=provider, model=model,
                     fallback_reason='当前模型并发繁忙，已切换规则草案')
-    except TimeoutError:
+    except (TimeoutError, FutureTimeoutError):
         reason, failure_code = '等待模型超过 30 秒', 'timeout'
     except (ValueError, RecursionError):
         reason = '模型返回的分拆建议未通过校验'

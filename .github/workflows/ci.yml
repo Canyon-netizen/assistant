@@ -11,6 +11,7 @@ jobs:
     # TeX Live comes from the runner's Ubuntu package repositories.
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         # ⚠⚠ **"3.9" 已删**（2026-10-22）—— 它**不可能通过**，留着就是白烧 CI。
         #   原因：`anext()` 是 **Python 3.10+ 才有的内建函数**，而本仓多处用它：

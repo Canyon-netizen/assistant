@@ -69,40 +69,49 @@ async def collect_stream(stream, timeout: float | None = None) -> dict:
     events, deltas, done = [], [], None
     provenance = None
     failure = None
+
+    async def _consume() -> None:
+        nonlocal done, provenance
+        async for frame in stream:
+            for line in frame.decode("utf-8").splitlines():
+                if not line.startswith("data: "):
+                    continue
+                event = json.loads(line[6:])
+                if not isinstance(event, dict):
+                    raise ValueError("bad_event")
+                if event.get("type") == "delta":
+                    if not isinstance(event.get("text"), str):
+                        raise ValueError("bad_delta")
+                    deltas.append(event["text"])
+                elif event.get("type") == "generation_provenance":
+                    provenance = event.get("generation_provenance")
+                    events.append(event)
+                elif event.get("type") == "done":
+                    if done is not None:
+                        raise ValueError("duplicate_done")
+                    # 会话不复制；只记录实际保存消息的生成状态。
+                    session = event.get("session") or {}
+                    messages = session.get("messages") or []
+                    saved = messages[-1] if messages and messages[-1].get("role") == "assistant" else {}
+                    saved_trace = saved.get("generation_provenance")
+                    emitted_trace = event.get("generation_provenance")
+                    if saved_trace is not None and emitted_trace is not None and saved_trace != emitted_trace:
+                        raise ValueError("model_provenance_mismatch")
+                    provenance = saved_trace if saved_trace is not None else emitted_trace
+                    saved_status = messages[-1].get("generation_status") if messages else None
+                    done = {k: v for k, v in event.items() if k != "session"}
+                    if saved_status:
+                        done["generation_status"] = saved_status
+                else:
+                    events.append(event)
+
     try:
-        async with asyncio.timeout(timeout):
-            async for frame in stream:
-                for line in frame.decode("utf-8").splitlines():
-                    if not line.startswith("data: "):
-                        continue
-                    event = json.loads(line[6:])
-                    if not isinstance(event, dict):
-                        raise ValueError("bad_event")
-                    if event.get("type") == "delta":
-                        if not isinstance(event.get("text"), str):
-                            raise ValueError("bad_delta")
-                        deltas.append(event["text"])
-                    elif event.get("type") == "generation_provenance":
-                        provenance = event.get("generation_provenance")
-                        events.append(event)
-                    elif event.get("type") == "done":
-                        if done is not None:
-                            raise ValueError("duplicate_done")
-                        # 会话不复制；只记录实际保存消息的生成状态。
-                        session = event.get("session") or {}
-                        messages = session.get("messages") or []
-                        saved = messages[-1] if messages and messages[-1].get("role") == "assistant" else {}
-                        saved_trace = saved.get("generation_provenance")
-                        emitted_trace = event.get("generation_provenance")
-                        if saved_trace is not None and emitted_trace is not None and saved_trace != emitted_trace:
-                            raise ValueError("model_provenance_mismatch")
-                        provenance = saved_trace if saved_trace is not None else emitted_trace
-                        saved_status = messages[-1].get("generation_status") if messages else None
-                        done = {k: v for k, v in event.items() if k != "session"}
-                        if saved_status:
-                            done["generation_status"] = saved_status
-                    else:
-                        events.append(event)
+        if timeout is None:
+            await _consume()
+        else:
+            await asyncio.wait_for(_consume(), timeout=timeout)
+    except (asyncio.TimeoutError, TimeoutError):
+        failure = "TimeoutError"
     except Exception as exc:
         # 原始异常可能包含 URL/凭证；记录类型及已有片段，不伪造完成。
         failure = type(exc).__name__

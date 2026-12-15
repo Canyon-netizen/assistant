@@ -210,6 +210,7 @@ def _install_env(m, tmp_path, monkeypatch, report):
     calls = []
     plist = tmp_path / "L" / "com.assistant.arxiv-pull.plist"
 
+    monkeypatch.setattr(m, "_find_launchctl", lambda: "/bin/launchctl")
     monkeypatch.setattr(m, "_check_python", lambda py: list(report))
     monkeypatch.setattr(m, "_probe_embed", lambda url: [])
     monkeypatch.setattr(m, "PLIST_PATH", plist)

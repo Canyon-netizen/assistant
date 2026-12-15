@@ -36,6 +36,13 @@ jobs:
           while IFS= read -r entry || [ -n "$entry" ]; do
             case "$entry" in
               ''|'#'*) continue ;;
+              # tests/repo_hygiene consists of static repository and ratchet audits enforced
+              # by CI (make test across Python 3.10-3.12); Coverage measures runtime --cov
+              # across functional test suites and enforces --fail-under=60.
+              tests/repo_hygiene|tests/repo_hygiene/*)
+                echo "=== Coverage: skipping static audit suite $entry (enforced in CI) ==="
+                continue
+                ;;
             esac
             echo "=== Coverage: $entry ==="
             COVERAGE_FILE=".coverage.$(printf '%s' "$entry" | tr '/.' '__')" \
