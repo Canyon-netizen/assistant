@@ -54,6 +54,10 @@ SKIP_DIRS = {
     #   把本地笔记算进来会让这条守卫**永久判红**，而它与产品无关。
     #   ⇒ 守卫的对象是**要入库、要被搜索、要被人读**的代码与文档。
     "plans",
+    # ⚠ `harness/` 是独立 TypeScript / 上游 monorepo 子树（含合法 NUL/ESC 测试夹具
+    #   与 vendored 包），与 `scripts/gen_test_dirs.py`、`test_code_complexity_ratchet.py`
+    #   保持一致的扫描边界。
+    "harness",
 }
 
 #: 只查源码/文档类扩展名。跑二进制测试数据不在本守卫职责内。
@@ -149,8 +153,8 @@ def test_至少真的扫到了东西_别让这条守卫因为路径写错而恒�
     """
     n = sum(1 for _ in _iter_source_files())
     assert n > 100, "只扫到 %d 个文件 —— 路径或后缀过滤写错了，这条守卫恒绿" % n
-    assert (ROOT / "app" / "frontend" / "js" / "chat.js").is_file(), (
-        "连 chat.js 都扫不到 —— ROOT 算错了")
+    assert (ROOT / "app" / "backend" / "chat.py").is_file(), (
+        "连 app/backend/chat.py 都扫不到 —— ROOT 算错了")
 
 
 def test_本守卫能抓到裸NUL_不是恒绿():

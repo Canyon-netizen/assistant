@@ -37,8 +37,11 @@ ROOT = Path(__file__).resolve().parents[2]
 _LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _SKIP = ("http://", "https://", "mailto:", "#")
 
-#: ⚠ 构建产物：发布时整体重新生成，且当前带着未提交改动 ⇒ 不纳入守卫
-_EXCLUDE_PREFIX = ("dist/",)
+#: ⚠ 构建产物与独立子仓不纳入本守卫：
+#: - `dist/`：发布时整体重新生成，且可能带未提交改动
+#: - `harness/`：独立 TypeScript / 上游 monorepo 子树（与 `scripts/gen_test_dirs.py`、
+#:   `test_code_complexity_ratchet.py` 边界一致）
+_EXCLUDE_PREFIX = ("dist/", "harness/")
 
 #: ⚠⚠ **已知欠账**：目标文件**从来没写过**，不是路径写错。
 #: 键是 `(文件, 链接里的路径)`，值是为什么修不了。

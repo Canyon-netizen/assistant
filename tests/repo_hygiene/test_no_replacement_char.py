@@ -42,11 +42,6 @@ KNOWN_FFFD = {
     'tests/scripts/test_score_papers_ranking.py': (7, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'tests/e1/test_meta_leg_retrieval.py': (4, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'app/desktop_bridge.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/frontend/tests/citation_chain.test.mjs': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/frontend/tests/fulltext_reading_defects.test.mjs': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/frontend/tests/papers_import_and_mode.test.mjs': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/frontend/tests/skill_stat_not_a_fake.test.mjs': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/frontend/tests/workflow_output_path.test.mjs': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'db/venue_status.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'scripts/papers/backfill_proceedings.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'scripts/papers/relabel_appendix_chunks.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
@@ -67,9 +62,6 @@ KNOWN_FFFD = {
     'workflows/auto_route.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'workflows/compose.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'workflows/tests/test_step_type_declared_vs_implemented.py': (3, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/backend/chat.py': (2, "同事未提交改动里，本会话不碰"),
-    'app/frontend/tests/web_search_toggle_truth.test.mjs': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'app/frontend/tests/web_search_warning_attached.test.mjs': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'benchmarks/baselines/paper_retrieval_eval.py': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'packaging/macos/build_app.sh': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'skills/tests/test_arxiv_zh_mainline_terms.py': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
@@ -79,18 +71,18 @@ KNOWN_FFFD = {
     'tests/db/test_scoring_preconditions.py': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'tests/e1/test_zh_section_terms.py': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
     'tests/indexer/test_source_localization.py': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
-    'tests/repo_hygiene/test_frontend_slice_windows.py': (2, "同事未提交改动里，本会话不碰"),
     'tests/repo_hygiene/test_output_schema_runtime.py': (2, "U+FFFD 是解码失败后的替换字符，原字已丢；逐个猜属内容决策，待拍板"),
 }
 
 
 def _tracked_source_files():
-    """`git ls-files` 里的源文件（排除 `dist/` 构建产物）。"""
+    """`git ls-files` 里的源文件（排除 `dist/`、`build/` 构建产物与 `harness/` 独立子树）。"""
     out = subprocess.run(["git", "ls-files"], cwd=str(ROOT),
                          capture_output=True, text=True).stdout.split()
     return [f for f in out
             if not f.startswith("dist/")
             and not f.startswith("build/")
+            and not f.startswith("harness/")
             and (ROOT / f).is_file()]
 
 
@@ -152,9 +144,13 @@ def test_D3_已知文件修好了要移出清单():
 
 def test_D4_欠账清单不许被悄悄删空():
     """⚠⚠ 防「删清单让判据变绿」——那不是修好，是把问题搬进代码注释里。"""
-    assert len(KNOWN_FFFD) >= 40, (
+    # 原下限为 40（43 条登记）；Batch 3B-1 核实移除了 9 条（1 条已真实清零：
+    # app/backend/chat.py；8 条为 v2.1.0 #112 已删除的旧前端测试文件：
+    # 7 个 app/frontend/tests/*.test.mjs + tests/repo_hygiene/test_frontend_slice_windows.py），
+    # 当前剩余 34 条，故将反作弊下限同步调整为 30。
+    assert len(KNOWN_FFFD) >= 30, (
         "KNOWN_FFFD 只剩 %d 条 ⇒ 有人删了清单条目来让 D1 变绿"
-        "（当前实测源文件带 U+FFFD 的有 44 个）" % len(KNOWN_FFFD))
+        "（当前实测源文件带 U+FFFD 的有 34 个）" % len(KNOWN_FFFD))
 
 
 def test_D5_每条欠账都必须写清为什么():

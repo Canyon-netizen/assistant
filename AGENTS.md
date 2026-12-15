@@ -3,7 +3,7 @@
 > ⚠ **`CLAUDE.md` 是唯一权威源。** 本文件只镜像它的「常驻区」（到 🚧 分界为止），
 > ⛔ 不要在本文件里直接编辑 —— 下次生成会被覆盖。
 > 📚 🚧 分界以下的内容见 `docs/knowledge/INDEX.md`。
-> ⚗ 重新生成：`.venv/bin/python scripts/gen_agents_mirror.py`（`--check` 只校验不写）
+> ⚗ 重新生成：`.venv/bin/python scripts/release/gen_agents_mirror.py`（`--check` 只校验不写）
 
 # CLAUDE.md
 

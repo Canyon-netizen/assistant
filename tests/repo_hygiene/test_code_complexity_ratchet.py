@@ -246,6 +246,7 @@ def test_scripts_root_stays_organized() -> None:
     allowed_root = {
         "__init__.py",
         "changelog.py",
+        "ci_auto_issue_on_failure.py",
         "ci_auto_release_on_bump.py",
         "ci_pr_auto_approve_merge.py",
         "ci_publish_draft_release.py",

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -74,7 +73,9 @@ def test_website_required_files_and_local_asset_links():
 
 
 def test_website_i18n_parity_and_helpers_via_node():
-    node = shutil.which("node")
+    from tests.nodeenv import find_node
+
+    node = find_node()
     if not node:
         pytest.skip("本机未安装 node，跳过 JS 契约校验")
 

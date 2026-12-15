@@ -87,6 +87,8 @@ DIST_ALIAS = {
     "pypandoc": "pypandoc_binary",     # ⚠ 必须带二进制的那份（见 requirements-dev.txt）
     "opentelemetry": "opentelemetry-api",   # 命名空间包，provider 是它
     "dateutil": "python-dateutil",     # 发行名是 python-dateutil
+    "graspologic_native": "graspologic-native",  # Python < 3.12 依赖，3.12 未安装时无元数据
+    "AppKit": "pyobjc-framework-cocoa",          # macOS 专属 pywebview 传递依赖，Linux 未安装
 }
 
 #: **技能各自的可选依赖** —— 本仓**故意不**统一声明（每个技能自己会降级并说清缺什么）。
@@ -132,8 +134,13 @@ SKIP_DIRS = {
 MANIFESTS = ("requirements-app.txt", "requirements-dev.txt")
 
 
+def _norm_dist(name: str) -> str:
+    """PEP 503 发行名归一化（小写 + 连续 `-`/`.`/`_` 折叠为 `-`）。"""
+    return re.sub(r"[-_.]+", "-", name.strip().lower())
+
+
 def _declared_distributions() -> set:
-    """两份清单里声明过的发行名（**小写**、去掉版本号与 extras）。"""
+    """两份清单里声明过的发行名（PEP 503 归一化、去掉版本号与 extras）。"""
     out = set()
     for name in MANIFESTS:
         path = ROOT / name
@@ -146,7 +153,7 @@ def _declared_distributions() -> set:
             dist = line.split(";", 1)[0].strip()      # 去掉环境标记
             dist = dist.split("[", 1)[0]                # 去掉 extras
             dist = dist.split("=", 1)[0].split(">", 1)[0].split("<", 1)[0].split("~", 1)[0]
-            dist = dist.strip().lower()
+            dist = _norm_dist(dist)
             if dist:
                 out.add(dist)
     return out
@@ -258,17 +265,17 @@ def _collect():
 
 
 def _candidate_dists(module: str):
-    """这个模块**可能**由哪些发行名提供（**按优先级**）。"""
+    """这个模块**可能**由哪些发行名提供（**按优先级**，PEP 503 归一化）。"""
     if module in DIST_ALIAS:
-        return [DIST_ALIAS[module].lower()]
+        return [_norm_dist(DIST_ALIAS[module])]
     try:
         dists = metadata.packages_distributions().get(module) or []
         if dists:
-            return sorted({d.lower() for d in dists})
+            return sorted({_norm_dist(d) for d in dists})
     except Exception:                          # pragma: no cover
         pass
     # ⚠ 装不上 ⇒ 没有元数据 ⇒ 按**同名**算 ⇒ ⇒ 也就是「必须显式声明」
-    return [module.lower()]
+    return [_norm_dist(module)]
 
 
 def _is_transitive_of_declared(module: str, declared: set) -> bool:
@@ -277,7 +284,7 @@ def _is_transitive_of_declared(module: str, declared: set) -> bool:
     ⚠ **extras 不算** —— `extra == "dev"` 那种是**可选**依赖，
     `pip install X` **不会**装它。
     """
-    want = {d.lower() for d in _candidate_dists(module)}
+    want = {_norm_dist(d) for d in _candidate_dists(module)}
     if not want:
         return False
     for d in declared:
@@ -288,7 +295,7 @@ def _is_transitive_of_declared(module: str, declared: set) -> bool:
         for r in reqs:
             if "extra ==" in r.replace("'", '"'):
                 continue
-            base = re.split(r"[\s\[<>=!;(]", r.strip(), 1)[0].strip().lower()
+            base = _norm_dist(re.split(r"[\s\[<>=!;(]", r.strip(), 1)[0])
             if base and base in want:
                 return True
     return False

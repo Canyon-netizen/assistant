@@ -66,9 +66,9 @@ SELF = "tests/repo_hygiene/test_node_lookup_single_source.py"
 #: ⚖ 要扫的文本文件（`.py` 走 AST；其余走文本扫描）
 _TEXT_SUFFIXES = (".py",)
 
-#: ⚠ 不许扫的目录（虚拟环境 / 依赖 / 构建产物）
+#: ⚠ 不许扫的目录（虚拟环境 / 依赖 / 构建产物 / 独立上游 harness 子树）
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache",
-              "dist", "build", ".mypy_cache", ".ruff_cache", ".runtime"}
+              "dist", "build", ".mypy_cache", ".ruff_cache", ".runtime", "harness"}
 
 #: ⚖ 文本扫描用的词边界（`nodeenv.py` 这种**不是** node）
 _WORD = r"(?<![\w./-])node(?![\w./-])"
