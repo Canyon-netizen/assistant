@@ -58,12 +58,13 @@ import importlib.util
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "knowledge" / "ledger.md"
-PY = str(ROOT / ".venv" / "bin" / "python")
+PY = sys.executable
 
 #: 子进程标记 ⇒ 防止「守卫跑守卫」的无限套娃
 CHILD_MARK = "MAVIS_LEDGER_DEBT_CRITERIA_CHILD"
@@ -331,10 +332,11 @@ def test_D5_债的账那个数必须与实际相符() -> None:
 
 # ── 牙齿自证（不许只搜字符串） ───────────────────────────────────────
 
-def test_守卫自己必须能判红() -> None:
+def test_守卫自己必须能判红(tmp_path: Path) -> None:
     """⚠⚠ **每条判据都要有一条对应的变异** ⇒ ⇒ 否则它可能只是个恒真的摆设。
 
-    ⚖ 本条自证**判据本身**：拿**造出来的**格子 / 行喂给同一个检查函数。
+    ⚖ 本条自证**判据本身**：拿**造出来的**格子 / 行 / 合成用例喂给同一个检查函数，
+    不依赖真库或外部固定用例，保证在 CI、干净工作树与本地环境都可稳定复现。
     """
     # D1：空格子 / 只写优先级 ⇒ 必须被抓；写清卡在哪 ⇒ 必须放过
     assert _is_priority_only(""), "D1 对空格子没反应"
@@ -353,10 +355,27 @@ def test_守卫自己必须能判红() -> None:
     assert _looks_like_criterion(["TestC"]), "Test 开头的类不算判据"
     assert not _looks_like_criterion(["find_node"]), "helper 被误判成判据"
 
-    # D3：判决解析 ⇒ 「绿」与「xfailed」必须分得开
-    assert _verdict("tests/repo_hygiene/test_ledger_debt_status.py"
-                     "::test_状态的取值必须在闭集里") == "绿", (
+    # D3：判决解析 ⇒ 用合成 tmp_path 用例自证「绿 / xfailed / 红 / 跳过」必须分得开
+    probe = tmp_path / "test_verdict_probe.py"
+    probe.write_text(
+        "import pytest\n\n"
+        "def test_synth_pass():\n"
+        "    assert True\n\n"
+        "@pytest.mark.xfail(strict=True, reason='synthetic known-red probe')\n"
+        "def test_synth_xfail():\n"
+        "    assert False\n\n"
+        "def test_synth_fail():\n"
+        "    assert False\n\n"
+        "@pytest.mark.skip(reason='synthetic skip probe')\n"
+        "def test_synth_skip():\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    assert _verdict("%s::test_synth_pass" % probe) == "绿", (
         "D3 分不出「绿」⇒ ⇒ 它抓不到 D39 那类撒谎")
-    assert _verdict("tests/e1/test_paper_scope_qa.py"
-                     "::test_作用域内应给满top_k段_否则少了一段") == "xfailed", (
+    assert _verdict("%s::test_synth_xfail" % probe) == "xfailed", (
         "D3 把「已知红（xfailed）」当成了别的 ⇒ ⇒ 那些债会被误判成撒谎")
+    assert _verdict("%s::test_synth_fail" % probe) == "红", (
+        "D3 分不出「红」⇒ ⇒ 真实失败会被误判")
+    assert _verdict("%s::test_synth_skip" % probe) == "跳过", (
+        "D3 分不出「跳过」⇒ ⇒ 判不了的用例会被悄悄放过")

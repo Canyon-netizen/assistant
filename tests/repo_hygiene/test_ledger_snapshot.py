@@ -100,6 +100,34 @@ _SKIP = ("http://", "https://", "mailto:", "#")
 #:   `scripts/` / `core/` / `app/` …）**照旧全查**（见下面的变异自证）。
 _ALLOW_MISSING_PREFIX = (".runtime/", "memory_store/", "plans/")
 
+#: 历史轮次收据边界（§6 起为只追加的历史自曝与收据；§1–§5 为活跃操作区）
+_HIST_LOG_HEAD = re.compile(r"^## 6\.", re.M)
+
+
+def _active_sections(text: str) -> str:
+    """截出账本活跃操作区（§1–§5，到 `## 6.` 历史轮次收据之前）。
+
+    ⚖ §6.x 与 §7 是只追加不篡改的历史收据，保留当年路径原貌；
+    活跃区（现状 / 结论 / 债表 / 下一步 / 维护规则）的路径必须全部指向仓内现存文件。
+    """
+    m = _HIST_LOG_HEAD.search(text)
+    assert m is not None, "账本里找不到 `## 6.` 历史收据边界 ⇒ 无法安全划分活跃区"
+    return text[:m.start()]
+
+
+def _missing_active_paths(text: str, root: str = ROOT) -> list:
+    """返回账本活跃区（§1–§5）里不存在的路径列表（去重排序）。"""
+    missing = []
+    for m in _PATHISH.finditer(_active_sections(text)):
+        raw = m.group(1)
+        if "*" in raw or "..." in raw:
+            continue
+        if raw.startswith(_ALLOW_MISSING_PREFIX):
+            continue
+        if not os.path.exists(os.path.join(root, raw)):
+            missing.append(raw)
+    return sorted(set(missing))
+
 
 def _read(path: str) -> str:
     with io.open(path, encoding="utf-8") as f:
@@ -237,32 +265,26 @@ class TestLedgerSnapshot(unittest.TestCase):
             self.assertTrue(os.path.exists(full),
                             "账本引用了不存在的判据文件：%s" % path)
 
-    # ---------------- D4b 账本里**所有**像路径的 token 都得存在 ----------------
+    # ---------------- D4b 账本活跃区（§1–§5）里像路径的 token 都得存在 ----------------
     def test_D4b_账本里的路径都存在(self):
         """⚠⚠ D4 只抓 `pytest <路径>` ⇒ **裸路径全漏掉**。
 
-        ⚖ 账本里「怎么自己复核」那一列 mostly 是**裸路径**
+        ⚖ 账本活跃区（§1–§5：现状 / 结论 / 债表 / 下一步 / 维护规则）里
+        「怎么自己复核」那一列 mostly 是**裸路径**
         （`tests/…py` / `scripts/…py` / `core/…py`）⇒ ⇒ 只抓 pytest 形式
-        等于**大部分复核入口没人守** ⇒ ⇒ 这里扫**所有**像路径的 token。
+        等于**大部分复核入口没人守** ⇒ ⇒ 这里扫活跃区里**所有**像路径的 token；
+        §6.x / §7 是只追加的历史轮次收据，不篡改历史路径原貌。
 
         ⚠ 三类放过（否则误报）：
-          ① `.runtime/…`（探针不在 git 里，账本明写「按描述重建」）
-          ② 含 `*` 的（**模式**不是文件）
+          ① `.runtime/…` / `memory_store/…` / `plans/…`（运行期或仓外目录）
+          ② 含 `*` 或 `...` 的（**模式/占位**不是文件）
           ③ `文件:行号` ⇒ 剥掉 `:NNN` 再看
         """
-        missing = []
-        for m in _PATHISH.finditer(self.ledger):
-            raw = m.group(1)
-            if "*" in raw or "..." in raw:
-                continue
-            if raw.startswith(_ALLOW_MISSING_PREFIX):
-                continue
-            if not os.path.exists(os.path.join(ROOT, raw)):
-                missing.append(raw)
+        missing = _missing_active_paths(self.ledger)
         self.assertEqual(
             missing, [],
-            "账本里这些路径不存在 ⇒ 「怎么自己复核」那一列指不到东西：%s"
-            % sorted(set(missing)))
+            "账本活跃区（§1–§5）里这些路径不存在 ⇒ 「怎么自己复核」那一列指不到东西：%s"
+            % missing)
 
     # ---------------- D5 相对链接必须能打开 ----------------
     def test_D5_相对链接都能打开(self):
@@ -288,6 +310,23 @@ class TestLedgerSnapshot(unittest.TestCase):
         self.assertNotEqual(
             a.group(1), b.group(1),
             "改坏之后 D1 竟然还成立 ⇒ 它没有牙齿")
+
+    def test_变异_活跃区出现不存在路径必须让D4b变红(self):
+        """⚗ 证明收束到活跃区（§1–§5）后的 D4b 依然有牙齿，且不会误伤 §6 历史收据。"""
+        anchor = "## 1. 现在是什么状况\n"
+        self.assertIn(anchor, self.ledger, "账本里找不到 §1 锚点 ⇒ 变异台前提不成立")
+        ghost_active = "scripts/nonexistent_active_probe_for_d4b_mutation.py"
+        broken_active = self.ledger.replace(
+            anchor, anchor + "\n复核：`%s`\n" % ghost_active, 1)
+        self.assertIn(
+            ghost_active, _missing_active_paths(broken_active),
+            "在活跃区 §1 注入不存在路径后，D4b 竟然没抓到 ⇒ 它没有牙齿")
+
+        ghost_hist = "scripts/historical_only_probe_for_d4b_mutation.py"
+        with_hist = self.ledger + "\n历史注记：`%s`\n" % ghost_hist
+        self.assertNotIn(
+            ghost_hist, _missing_active_paths(with_hist),
+            "§6 之后的历史注记路径不应触发活跃区 D4b 误报")
 
 
 if __name__ == "__main__":
